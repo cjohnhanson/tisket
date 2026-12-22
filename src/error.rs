@@ -69,6 +69,19 @@ pub enum Error {
     )]
     FrontmatterUnwritable { path: String, reason: String },
 
+    /// A close would write over a closed issue that has the same ID.
+    #[error(
+        "a closed copy of issue '{0}' already exists. Review both files, keep the text you want, then rename or remove the closed copy and retry."
+    )]
+    ClosedCopyExists(String),
+
+    /// A move would write over an issue of the same ID in the target
+    /// project.
+    #[error(
+        "issue '{0}' already exists in project '{1}'. Rename one of the two files, then retry."
+    )]
+    IssueExistsInProject(String, String),
+
     #[error("'{status}' is not a valid status")]
     InvalidStatus { status: String },
 

@@ -459,7 +459,35 @@ impl Workspace {
                 kind: "cycle".to_string(),
             });
         }
+        for (id, files) in self.duplicate_ids() {
+            findings.push(Finding {
+                source: id,
+                target: files.join(", "),
+                kind: "duplicate".to_string(),
+            });
+        }
         findings
+    }
+
+    /// IDs that more than one file in this tracker holds, open or
+    /// closed, in any project. Each command acts on the first copy it
+    /// finds, so the other copy is out of reach.
+    pub fn duplicate_ids(&self) -> Vec<(String, Vec<String>)> {
+        let mut files: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (_, entry) in self.snapshot.member_documents(0) {
+            let issue = &entry.doc;
+            let dir = if issue.closed {
+                format!("{}/.closed", issue.project)
+            } else {
+                issue.project.clone()
+            };
+            files
+                .entry(entry.id.clone())
+                .or_default()
+                .push(format!("{dir}/{}.md", issue.id));
+        }
+        files.into_iter().filter(|(_, f)| f.len() > 1).collect()
     }
 
     /// Refuse a write aimed at a dependency tracker.
@@ -534,6 +562,36 @@ mod projects_of_tests {
             names,
             vec!["default".to_string(), "other".to_string()],
             "the project listing changed"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod duplicate_id_tests {
+    use super::*;
+
+    /// An ID held by both an open file and a closed one names two
+    /// issues. Every command then acts on whichever copy it finds first.
+    #[test]
+    fn check_reports_an_id_that_is_both_open_and_closed() {
+        let base = std::env::temp_dir().join(format!("tisket-dupid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".tisket/default/.closed")).unwrap();
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(base.join(".tisket/default/project.yml"), "name: default\n").unwrap();
+        let issue = "---\ntitle: Same\nstatus: todo\n---\n\nbody\n";
+        std::fs::write(base.join(".tisket/default/aaaa-same.md"), issue).unwrap();
+        std::fs::write(base.join(".tisket/default/.closed/aaaa-same.md"), issue).unwrap();
+        let root = camino::Utf8PathBuf::try_from(base.clone()).unwrap();
+
+        let findings = Workspace::open(&root).unwrap().check(&root);
+
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.source == "aaaa-same" && f.kind == "duplicate"),
+            "{findings:?}"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
