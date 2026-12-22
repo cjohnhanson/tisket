@@ -65,9 +65,9 @@ pub enum Error {
     /// `owner: {{ name }}`, which parses as a mapping used as a key.
     /// Writing anyway would empty the file.
     #[error(
-        "can't save the issue's frontmatter: {0}. Edit the frontmatter value by hand in the issue file and try again."
+        "issue '{path}' is unchanged: a frontmatter value cannot be saved ({reason}). Quote or correct the value, then run again."
     )]
-    FrontmatterUnwritable(String),
+    FrontmatterUnwritable { path: String, reason: String },
 
     #[error("'{status}' is not a valid status")]
     InvalidStatus { status: String },

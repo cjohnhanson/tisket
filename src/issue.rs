@@ -175,9 +175,14 @@ fn split_body_scratch(content: &str) -> (String, String) {
 /// scratch notes stay a `## Scratch Notes` section after the body, so
 /// the parser still splits them out.
 ///
-/// A hand-edited value the writer refuses is an error, never an empty
-/// string: an empty string written back destroys the issue.
-pub fn serialize_issue(fm: &IssueFrontmatter, body: &str, scratch: &str) -> Result<String> {
+/// A hand-edited value the writer refuses returns the writer's reason,
+/// never an empty string: an empty string written back destroys the
+/// issue. `Repo` names the issue file in the error.
+pub fn serialize_issue(
+    fm: &IssueFrontmatter,
+    body: &str,
+    scratch: &str,
+) -> std::result::Result<String, String> {
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let filled = IssueFrontmatter {
         title: fm.title.clone(),
@@ -207,7 +212,7 @@ pub fn serialize_issue(fm: &IssueFrontmatter, body: &str, scratch: &str) -> Resu
         frontmatter: filled,
         body: full_body,
     };
-    mdstore::document::serialize(&doc).map_err(|e| Error::FrontmatterUnwritable(e.to_string()))
+    mdstore::document::serialize(&doc).map_err(|e| e.to_string())
 }
 
 pub fn new_frontmatter(title: &str, status: Status) -> IssueFrontmatter {
