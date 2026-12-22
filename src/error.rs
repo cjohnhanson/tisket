@@ -61,6 +61,14 @@ pub enum Error {
     #[error("issue '{0}' is closed")]
     IssueClosed(String),
 
+    /// The front matter holds a value the YAML writer refuses, such as
+    /// `owner: {{ name }}`, which parses as a mapping used as a key.
+    /// Writing anyway would empty the file.
+    #[error(
+        "can't save the issue's frontmatter: {0}. Edit the frontmatter value by hand in the issue file and try again."
+    )]
+    FrontmatterUnwritable(String),
+
     #[error("'{status}' is not a valid status")]
     InvalidStatus { status: String },
 

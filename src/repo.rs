@@ -498,7 +498,7 @@ impl Repo {
         }
 
         let body = opts.body.as_deref().unwrap_or("");
-        let content = issue::serialize_issue(&fm, body, "");
+        let content = issue::serialize_issue(&fm, body, "")?;
         self.write_issue_file(&issue_path, &content)?;
 
         Ok(id)
@@ -802,7 +802,7 @@ impl Repo {
         }
 
         issue::update_timestamp(&mut fm);
-        let new_content = issue::serialize_issue(&fm, &body, &scratch);
+        let new_content = issue::serialize_issue(&fm, &body, &scratch)?;
         self.write_issue_file(&issue_path, &new_content)?;
         Ok(())
     }
@@ -829,7 +829,7 @@ impl Repo {
         } else {
             format!("{scratch}\n{text}")
         };
-        let new_content = issue::serialize_issue(&fm, &body, &new_scratch);
+        let new_content = issue::serialize_issue(&fm, &body, &new_scratch)?;
         self.write_issue_file(&issue_path, &new_content)?;
         Ok(())
     }
@@ -844,7 +844,7 @@ impl Repo {
         };
         let content = self.read_issue_file(&issue_path)?;
         let (fm, body, _) = issue::parse_issue(&content)?;
-        let new_content = issue::serialize_issue(&fm, &body, text);
+        let new_content = issue::serialize_issue(&fm, &body, text)?;
         self.write_issue_file(&issue_path, &new_content)?;
         Ok(())
     }
@@ -932,7 +932,7 @@ impl Repo {
         issue::update_timestamp(&mut fm);
 
         self.create_issue_dir(&closed_dir)?;
-        let new_content = issue::serialize_issue(&fm, &body, &scratch);
+        let new_content = issue::serialize_issue(&fm, &body, &scratch)?;
         self.write_issue_file(&closed_path, &new_content)?;
         self.remove_issue_file(&issue_path)?;
 
@@ -958,7 +958,7 @@ impl Repo {
         fm.status = reopen_status;
         issue::update_timestamp(&mut fm);
 
-        let new_content = issue::serialize_issue(&fm, &body, &scratch);
+        let new_content = issue::serialize_issue(&fm, &body, &scratch)?;
         self.write_issue_file(&active_path, &new_content)?;
         self.remove_issue_file(&closed_path)?;
 
@@ -996,7 +996,7 @@ impl Repo {
         let (mut fm, body, scratch) = issue::parse_issue(&content)?;
         fm.status = status;
         issue::update_timestamp(&mut fm);
-        self.write_issue_file(&path, &issue::serialize_issue(&fm, &body, &scratch))
+        self.write_issue_file(&path, &issue::serialize_issue(&fm, &body, &scratch)?)
     }
 
     // -- Search --
@@ -1412,5 +1412,65 @@ mod search_tests {
         )
         .unwrap();
         base
+    }
+}
+
+#[cfg(test)]
+mod unwritable_frontmatter_tests {
+    use super::*;
+
+    /// `owner: {{ name }}` parses as a mapping whose key is a mapping.
+    /// The YAML writer refuses such a key, and the old writer turned
+    /// that refusal into an empty file and a zero exit.
+    const HAND_EDITED: &str = "---\ntitle: Real\nstatus: todo\nowner: {{ name }}\n---\n\nbody\n\n## Scratch Notes\n\nkeep me\n";
+
+    fn tracker(tag: &str) -> (std::path::PathBuf, Repo) {
+        let base =
+            std::env::temp_dir().join(format!("tisket-unwritable-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".tisket/default")).unwrap();
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(base.join(".tisket/default/project.yml"), "name: default\n").unwrap();
+        std::fs::write(base.join(".tisket/default/aaaa-real.md"), HAND_EDITED).unwrap();
+        let root = Utf8PathBuf::try_from(base.clone()).unwrap();
+        let repo = Repo::open(&root).unwrap();
+        (base, repo)
+    }
+
+    fn file(base: &std::path::Path) -> String {
+        std::fs::read_to_string(base.join(".tisket/default/aaaa-real.md")).unwrap()
+    }
+
+    #[test]
+    fn edit_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("edit");
+        let opts = EditIssueOptions {
+            add_label: Some("x"),
+            ..Default::default()
+        };
+        assert!(repo.edit_issue("aaaa", opts).is_err());
+        assert_eq!(file(&base), HAND_EDITED);
+    }
+
+    #[test]
+    fn scratch_append_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("append");
+        assert!(repo.scratch_append("aaaa", "more").is_err());
+        assert_eq!(file(&base), HAND_EDITED);
+    }
+
+    #[test]
+    fn scratch_write_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("write");
+        assert!(repo.scratch_write("aaaa", "new").is_err());
+        assert_eq!(file(&base), HAND_EDITED);
+    }
+
+    #[test]
+    fn close_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("close");
+        assert!(repo.close_issue("aaaa", None).is_err());
+        assert_eq!(file(&base), HAND_EDITED);
+        assert!(!base.join(".tisket/default/.closed/aaaa-real.md").exists());
     }
 }

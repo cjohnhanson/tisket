@@ -174,7 +174,10 @@ fn split_body_scratch(content: &str) -> (String, String) {
 /// every repo-wide command, so nothing here writes YAML by hand. The
 /// scratch notes stay a `## Scratch Notes` section after the body, so
 /// the parser still splits them out.
-pub fn serialize_issue(fm: &IssueFrontmatter, body: &str, scratch: &str) -> String {
+///
+/// A hand-edited value the writer refuses is an error, never an empty
+/// string: an empty string written back destroys the issue.
+pub fn serialize_issue(fm: &IssueFrontmatter, body: &str, scratch: &str) -> Result<String> {
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let filled = IssueFrontmatter {
         title: fm.title.clone(),
@@ -204,7 +207,7 @@ pub fn serialize_issue(fm: &IssueFrontmatter, body: &str, scratch: &str) -> Stri
         frontmatter: filled,
         body: full_body,
     };
-    mdstore::document::serialize(&doc).unwrap_or_default()
+    mdstore::document::serialize(&doc).map_err(|e| Error::FrontmatterUnwritable(e.to_string()))
 }
 
 pub fn new_frontmatter(title: &str, status: Status) -> IssueFrontmatter {
@@ -288,7 +291,7 @@ mod serialize_tests {
         body: &str,
         scratch: &str,
     ) -> (IssueFrontmatter, String, String) {
-        let text = serialize_issue(fm, body, scratch);
+        let text = serialize_issue(fm, body, scratch).expect("these fields serialize");
         parse_issue(&text).expect("a serialized issue must parse back")
     }
 
