@@ -931,8 +931,8 @@ impl Repo {
         fm.status = terminal_status;
         issue::update_timestamp(&mut fm);
 
-        self.create_issue_dir(&closed_dir)?;
         let new_content = issue::serialize_issue(&fm, &body, &scratch)?;
+        self.create_issue_dir(&closed_dir)?;
         self.write_issue_file(&closed_path, &new_content)?;
         self.remove_issue_file(&issue_path)?;
 
@@ -1448,29 +1448,41 @@ mod unwritable_frontmatter_tests {
             add_label: Some("x"),
             ..Default::default()
         };
-        assert!(repo.edit_issue("aaaa", opts).is_err());
+        assert!(matches!(
+            repo.edit_issue("aaaa", opts),
+            Err(Error::FrontmatterUnwritable(_))
+        ));
         assert_eq!(file(&base), HAND_EDITED);
     }
 
     #[test]
     fn scratch_append_refuses_and_keeps_the_file() {
         let (base, repo) = tracker("append");
-        assert!(repo.scratch_append("aaaa", "more").is_err());
+        assert!(matches!(
+            repo.scratch_append("aaaa", "more"),
+            Err(Error::FrontmatterUnwritable(_))
+        ));
         assert_eq!(file(&base), HAND_EDITED);
     }
 
     #[test]
     fn scratch_write_refuses_and_keeps_the_file() {
         let (base, repo) = tracker("write");
-        assert!(repo.scratch_write("aaaa", "new").is_err());
+        assert!(matches!(
+            repo.scratch_write("aaaa", "new"),
+            Err(Error::FrontmatterUnwritable(_))
+        ));
         assert_eq!(file(&base), HAND_EDITED);
     }
 
     #[test]
     fn close_refuses_and_keeps_the_file() {
         let (base, repo) = tracker("close");
-        assert!(repo.close_issue("aaaa", None).is_err());
+        assert!(matches!(
+            repo.close_issue("aaaa", None),
+            Err(Error::FrontmatterUnwritable(_))
+        ));
         assert_eq!(file(&base), HAND_EDITED);
-        assert!(!base.join(".tisket/default/.closed/aaaa-real.md").exists());
+        assert!(!base.join(".tisket/default/.closed").exists());
     }
 }
