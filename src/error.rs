@@ -82,12 +82,11 @@ pub enum Error {
     )]
     IssueExistsInProject(String, String),
 
-    /// The parser would not read back the body and scratch the writer
-    /// joins, so writing would hide or move the scratch notes.
-    #[error(
-        "issue '{path}' is unchanged: body text contains an unclosed code block or a '## Scratch Notes' heading. Close the code block or remove the heading from the body, then run again. Use tisket scratch append or tisket scratch write for scratch notes."
-    )]
-    ScratchUnreadable { path: String },
+    /// The body would hide or move the scratch notes. `reason` names the
+    /// cause and the remedy. A create gives the path the issue would
+    /// have had, so the message does not speak of an existing file.
+    #[error("nothing was written to '{path}': {reason}")]
+    ScratchUnreadable { path: String, reason: &'static str },
 
     /// Text for `--body` or `--append` holds the scratch header. Writing
     /// it would give the file a second scratch section.

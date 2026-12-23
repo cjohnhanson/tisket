@@ -129,6 +129,21 @@ Tisket keeps every frontmatter key it does not model. An edit can rewrite unquot
 
 The body is everything between the closing `---` of the frontmatter and the `## Scratch Notes` header. It is free-form markdown. A blank line separates it from the frontmatter.
 
+A `## Scratch Notes` line inside a closed code block or HTML comment is body text. Tisket refuses body text with this header outside a code block or comment.
+
+A body can leave a code block or an HTML comment open. If the issue has scratch notes, tisket writes a closing line and then `<!-- tisket: end of body -->` before the header. Neither line belongs to the body. Tisket omits both from `issue show` and JSON output. In rare cases, tisket writes only the comment line after a blank line to mark an otherwise unclear body end. This example shows the added lines after a body that leaves a code block open:
+
+````text
+```sh
+make test
+```
+<!-- tisket: end of body -->
+
+## Scratch Notes
+````
+
+`issue edit` refuses new body text that leaves a block open before stored scratch notes unless the stored body already leaves one open. Tisket 0.2.6 and earlier did not write these extra lines. Tisket reads the notes in those files and adds the lines at the next write to that issue. One case remains unreadable: notes that close the body's block without another sign of a notes section. For example, notes with one lone closing fence read as body text. The opposite can happen in a file without the added lines: if a closed example holds the header between blank lines, and a later code block without a language stays open, the text after that header reads as scratch notes.
+
 ### Scratch Notes
 
 The `## Scratch Notes` section is optional and comes at the end of the file. Use it for agent working notes, short-lived context, and observations during the work. Manage it with the `tisket scratch` commands, or edit the file directly.

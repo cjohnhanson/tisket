@@ -169,9 +169,10 @@ impl Repo {
         body: &str,
         scratch: &str,
     ) -> Result<String> {
-        if !issue::round_trips(body, scratch) {
+        if !issue::reads_back(body, scratch) {
             return Err(Error::ScratchUnreadable {
                 path: source.to_string(),
+                reason: "body text contains a '## Scratch Notes' header outside a code block. That header would turn part of the body into scratch notes. Remove the header from the body. Add scratch notes with tisket scratch append or tisket scratch write.",
             });
         }
         issue::serialize_issue(fm, body, scratch).map_err(|reason| Error::FrontmatterUnwritable {
@@ -791,6 +792,7 @@ impl Repo {
             }
         }
 
+        let was_open = issue::leaves_block_open(&body);
         if let Some(new_body) = opts.body {
             body = new_body.to_string();
         }
@@ -802,6 +804,15 @@ impl Repo {
                 body.push_str("\n\n");
                 body.push_str(append_text);
             }
+        }
+
+        // The writer of this text is present and can close the block. A
+        // body that was open before this edit does not stop the edit.
+        if !scratch.is_empty() && !was_open && issue::leaves_block_open(&body) {
+            return Err(Error::ScratchUnreadable {
+                path: issue_path.to_string(),
+                reason: "the new body text leaves a code block or an HTML comment open before the stored scratch notes. Close the block or comment in the body text, then run again.",
+            });
         }
 
         if let Some(l) = opts.labels {
