@@ -151,6 +151,21 @@ impl Repo {
             .map_err(|e| Error::Store(e.to_string()))
     }
 
+    /// Serialize an issue read from `source`. Front matter the YAML
+    /// writer cannot emit is refused with that file's path, before
+    /// anything is written.
+    fn serialize(
+        source: &Utf8Path,
+        fm: &issue::IssueFrontmatter,
+        body: &str,
+        scratch: &str,
+    ) -> Result<String> {
+        issue::serialize_issue(fm, body, scratch).map_err(|reason| Error::FrontmatterUnwritable {
+            path: source.to_string(),
+            reason,
+        })
+    }
+
     /// Write one issue through the handle.
     fn write_issue_file(&self, path: &Utf8Path, contents: &str) -> Result<()> {
         let rel = self.relative(path)?;
@@ -498,7 +513,7 @@ impl Repo {
         }
 
         let body = opts.body.as_deref().unwrap_or("");
-        let content = issue::serialize_issue(&fm, body, "");
+        let content = Self::serialize(&issue_path, &fm, body, "")?;
         self.write_issue_file(&issue_path, &content)?;
 
         Ok(id)
@@ -802,7 +817,7 @@ impl Repo {
         }
 
         issue::update_timestamp(&mut fm);
-        let new_content = issue::serialize_issue(&fm, &body, &scratch);
+        let new_content = Self::serialize(&issue_path, &fm, &body, &scratch)?;
         self.write_issue_file(&issue_path, &new_content)?;
         Ok(())
     }
@@ -829,7 +844,7 @@ impl Repo {
         } else {
             format!("{scratch}\n{text}")
         };
-        let new_content = issue::serialize_issue(&fm, &body, &new_scratch);
+        let new_content = Self::serialize(&issue_path, &fm, &body, &new_scratch)?;
         self.write_issue_file(&issue_path, &new_content)?;
         Ok(())
     }
@@ -844,7 +859,7 @@ impl Repo {
         };
         let content = self.read_issue_file(&issue_path)?;
         let (fm, body, _) = issue::parse_issue(&content)?;
-        let new_content = issue::serialize_issue(&fm, &body, text);
+        let new_content = Self::serialize(&issue_path, &fm, &body, text)?;
         self.write_issue_file(&issue_path, &new_content)?;
         Ok(())
     }
@@ -931,8 +946,8 @@ impl Repo {
         fm.status = terminal_status;
         issue::update_timestamp(&mut fm);
 
+        let new_content = Self::serialize(&issue_path, &fm, &body, &scratch)?;
         self.create_issue_dir(&closed_dir)?;
-        let new_content = issue::serialize_issue(&fm, &body, &scratch);
         self.write_issue_file(&closed_path, &new_content)?;
         self.remove_issue_file(&issue_path)?;
 
@@ -958,7 +973,7 @@ impl Repo {
         fm.status = reopen_status;
         issue::update_timestamp(&mut fm);
 
-        let new_content = issue::serialize_issue(&fm, &body, &scratch);
+        let new_content = Self::serialize(&closed_path, &fm, &body, &scratch)?;
         self.write_issue_file(&active_path, &new_content)?;
         self.remove_issue_file(&closed_path)?;
 
@@ -996,7 +1011,7 @@ impl Repo {
         let (mut fm, body, scratch) = issue::parse_issue(&content)?;
         fm.status = status;
         issue::update_timestamp(&mut fm);
-        self.write_issue_file(&path, &issue::serialize_issue(&fm, &body, &scratch))
+        self.write_issue_file(&path, &Self::serialize(&path, &fm, &body, &scratch)?)
     }
 
     // -- Search --
@@ -1412,5 +1427,123 @@ mod search_tests {
         )
         .unwrap();
         base
+    }
+}
+
+#[cfg(test)]
+mod unwritable_frontmatter_tests {
+    use super::*;
+
+    /// `owner: {{ name }}` parses as a mapping whose key is a mapping.
+    /// The YAML writer refuses such a key, and the old writer turned
+    /// that refusal into an empty file and a zero exit.
+    const HAND_EDITED: &str = "---\ntitle: Real\nstatus: todo\nowner: {{ name }}\n---\n\nbody\n\n## Scratch Notes\n\nkeep me\n";
+
+    fn tracker(tag: &str) -> (std::path::PathBuf, Repo) {
+        let base =
+            std::env::temp_dir().join(format!("tisket-unwritable-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".tisket/default")).unwrap();
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(base.join(".tisket/default/project.yml"), "name: default\n").unwrap();
+        std::fs::write(base.join(".tisket/default/aaaa-real.md"), HAND_EDITED).unwrap();
+        let root = Utf8PathBuf::try_from(base.clone()).unwrap();
+        let repo = Repo::open(&root).unwrap();
+        (base, repo)
+    }
+
+    fn file(base: &std::path::Path) -> String {
+        std::fs::read_to_string(base.join(".tisket/default/aaaa-real.md")).unwrap()
+    }
+
+    #[test]
+    fn edit_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("edit");
+        let opts = EditIssueOptions {
+            add_label: Some("x"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            repo.edit_issue("aaaa", opts),
+            Err(Error::FrontmatterUnwritable { .. })
+        ));
+        assert_eq!(file(&base), HAND_EDITED);
+    }
+
+    #[test]
+    fn scratch_append_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("append");
+        assert!(matches!(
+            repo.scratch_append("aaaa", "more"),
+            Err(Error::FrontmatterUnwritable { .. })
+        ));
+        assert_eq!(file(&base), HAND_EDITED);
+    }
+
+    #[test]
+    fn scratch_write_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("write");
+        assert!(matches!(
+            repo.scratch_write("aaaa", "new"),
+            Err(Error::FrontmatterUnwritable { .. })
+        ));
+        assert_eq!(file(&base), HAND_EDITED);
+    }
+
+    #[test]
+    fn close_refuses_and_keeps_the_file() {
+        let (base, repo) = tracker("close");
+        assert!(matches!(
+            repo.close_issue("aaaa", None),
+            Err(Error::FrontmatterUnwritable { .. })
+        ));
+        assert_eq!(file(&base), HAND_EDITED);
+        assert!(!base.join(".tisket/default/.closed").exists());
+    }
+
+    /// The refusal names the file, so the person knows which issue to
+    /// fix.
+    #[test]
+    fn the_refusal_names_the_issue_file() {
+        let (_base, repo) = tracker("names");
+        let err = repo.scratch_append("aaaa", "more").unwrap_err();
+        assert!(err.to_string().contains("aaaa-real.md"), "{err}");
+    }
+
+    /// Move the hand-edited issue into `.closed`, as a closed issue.
+    fn closed_tracker(tag: &str) -> (std::path::PathBuf, Repo, String) {
+        let (base, repo) = tracker(tag);
+        let closed = HAND_EDITED.replace("status: todo", "status: done");
+        std::fs::remove_file(base.join(".tisket/default/aaaa-real.md")).unwrap();
+        std::fs::create_dir_all(base.join(".tisket/default/.closed")).unwrap();
+        std::fs::write(base.join(".tisket/default/.closed/aaaa-real.md"), &closed).unwrap();
+        (base, repo, closed)
+    }
+
+    #[test]
+    fn reopen_refuses_and_keeps_the_file() {
+        let (base, repo, closed) = closed_tracker("reopen");
+        assert!(matches!(
+            repo.reopen_issue("aaaa", None),
+            Err(Error::FrontmatterUnwritable { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(base.join(".tisket/default/.closed/aaaa-real.md")).unwrap(),
+            closed
+        );
+        assert!(!base.join(".tisket/default/aaaa-real.md").exists());
+    }
+
+    #[test]
+    fn set_closed_status_refuses_and_keeps_the_file() {
+        let (base, repo, closed) = closed_tracker("setclosed");
+        assert!(matches!(
+            repo.set_closed_status("aaaa", Status::Cancelled),
+            Err(Error::FrontmatterUnwritable { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(base.join(".tisket/default/.closed/aaaa-real.md")).unwrap(),
+            closed
+        );
     }
 }
