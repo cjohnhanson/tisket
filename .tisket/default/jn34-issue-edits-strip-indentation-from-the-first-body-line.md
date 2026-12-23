@@ -8,24 +8,26 @@ labels:
 - bug
 depends_on: []
 created: 2026-12-22T19:51:40Z
-updated: 2026-12-22T19:51:40Z
+updated: 2026-12-23T10:50:35Z
 ---
 
-Any edit to an issue strips leading indentation from the first body line. When the body opens with an indented code block, its first line loses the indentation that marks it as code.
-
-This fix waits for the next mdstore release carrying the indentation fix, which tisket must adopt before completing its own change.
+Editing an issue strips leading indentation from its first body line. A body that opens with an indented code block loses the indentation that marks that line as code, even when the edit changes only a frontmatter field.
 
 ## Cause
 
-Two places trim the body. In mdstore's src/document.rs, `parse_with` calls `body.trim()`. In tisket's src/issue.rs:140, `split_body_scratch` calls `.trim()` on the body it returns. tisket is locked at mdstore-core 0.5.0.
+The mdstore-core parser trimmed the body. Commit `0ae308e` fixes that on mdstore main, but the fix is not yet released. Tisket's `Cargo.toml:79` pins mdstore-core to git revision `9d75b12`, which predates the fix.
 
-The mdstore fix is in progress. Adopting that fix alone leaves tisket's scratch splitter trimming the same indentation, so both changes are required.
+Tisket also trims the body itself. On main at `d04c1bb`, `split_body_scratch` calls `.trim()` in `src/issue.rs:143` and `src/issue.rs:146`. On the write path, `serialize_issue` calls `join_body_scratch` in `src/issue.rs:235`; that helper calls `body.trim()` in `src/issue.rs:179`. Updating the dependency alone leaves both local paths stripping indentation.
 
-## Reproduction (tisket 0.2.6; main at e93b192)
+## Reproduction (main at d04c1bb)
 
-Use an issue file whose body starts with an indented code block. Make any edit to the issue and read it back. The first body line no longer has its original leading indentation.
+1. In an existing open issue's Markdown file, put a blank line after the frontmatter and make the first body line `    let x = 1;`, with four leading spaces.
+2. Run `tisket issue edit <id> --title "Changed title"`.
+3. Read the file again. The first body line is now `let x = 1;` without the four spaces. The title edit should leave those spaces intact.
 
 ## Acceptance
 
-- tisket adopts the mdstore release containing the parse fix, and `split_body_scratch` preserves leading body indentation.
-- A regression test first reproduces the loss, then verifies that a body whose first line is indented reads back unchanged after an edit.
+- Tisket depends on an mdstore-core revision or release that includes `0ae308e`.
+- `split_body_scratch` preserves the first body line's indentation, with and without scratch notes.
+- The `serialize_issue` write path preserves the first body line's indentation.
+- A regression test for a frontmatter-only edit of a body beginning with an indented code block fails before the fixes and passes afterward, with and without scratch notes.
