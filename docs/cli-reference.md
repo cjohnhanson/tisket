@@ -369,7 +369,7 @@ Due date (YYYY-MM-DD)
 
 #### `--body <BODY>`
 
-Replace the entire body below the frontmatter
+Replace the body, keeping scratch notes unchanged
 
 #### `--append <APPEND>`
 

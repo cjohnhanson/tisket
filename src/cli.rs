@@ -541,7 +541,7 @@ pub struct IssueEditArgs {
     #[arg(long)]
     pub due: Option<String>,
 
-    /// Replace the entire body below the frontmatter
+    /// Replace the body, keeping scratch notes unchanged
     #[arg(long)]
     pub body: Option<String>,
 
