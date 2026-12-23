@@ -189,7 +189,8 @@ impl TisketServer {
             }
             "tisket_check" => {
                 let ws = self.workspace()?;
-                let findings = ws.check(&self.root());
+                let mut findings = ws.check(&self.root());
+                findings.extend(ws.check_warnings());
                 if findings.is_empty() {
                     return Ok("no problems found".into());
                 }
@@ -475,4 +476,31 @@ pub fn config_from(
     let mut config = ServeConfig::read_only(root, surfaces, server_name);
     config.access = access;
     Ok(config)
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+
+    /// The served check has no exit code, so it lists a warning with the
+    /// problems.
+    #[test]
+    fn the_served_check_lists_a_header_line_in_a_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join(".tisket/default");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(dir.path().join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(project.join("project.yml"), "name: default\n").unwrap();
+        std::fs::write(
+            project.join("aaaa-t.md"),
+            "---\ntitle: T\nstatus: todo\n---\n\n```\n## Scratch Notes\n```\n",
+        )
+        .unwrap();
+        let config = config_from(dir.path(), "tools", "read-only", "t").unwrap();
+        let out = TisketServer::new(config)
+            .call("tisket_check", &Map::new())
+            .unwrap();
+        assert!(out.contains("default/aaaa-t.md"), "{out}");
+        assert!(out.contains("\"kind\": \"warning\""), "{out}");
+    }
 }

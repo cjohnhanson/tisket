@@ -40,8 +40,9 @@ and restores the footer hints. Errors stay until a later action
 reports its own result, or until Esc on the main screen.
 Moving through the list or opening help, the status picker, or the
 working note box does not clear errors.
-The footer wraps an error across up to six rows. A narrow terminal
-can cut off the message. Widen the terminal to read the rest.
+The footer grows to show the whole error and leaves three rows for the
+issues. A small terminal can cut off the message. Enlarge the terminal
+to read the rest.
 On the main screen, the footer adds "Esc dismisses" after the error.
 
 Press `/` to open the filter line in the footer. Type an ID, title, or
@@ -111,8 +112,8 @@ discard it. Saving an empty note writes nothing, and the footer says
 the note is empty.
 
 If tisket refuses to save a note, it writes nothing to the issue.
-It keeps the typed note in a private temporary file. The footer gives
-the reason, says "nothing written", and names the file. The file is
+It keeps the typed note in a private temporary file. The footer says
+"nothing written", names the file, and gives the reason. The file is
 named `tisket-<id>-*.md`. Only the user can read it.
 
 ## Edit the body

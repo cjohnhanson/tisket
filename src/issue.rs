@@ -138,12 +138,15 @@ pub fn parse_issue(content: &str) -> Result<(IssueFrontmatter, String, String)> 
 }
 
 fn split_body_scratch(content: &str) -> (String, String) {
-    match scratch_header(content) {
-        Some((start, end)) => (
-            content[..start].trim().to_string(),
-            content[end..].trim().to_string(),
-        ),
-        None => (content.trim().to_string(), String::new()),
+    let header = scratch_header(content).or_else(|| hidden_scratch_header(content));
+    let (body, scratch) = split_at_header(content, header);
+    (strip_body_end(body).to_string(), scratch.to_string())
+}
+
+fn split_at_header(content: &str, header: Option<(usize, usize)>) -> (&str, &str) {
+    match header {
+        Some((start, end)) => (content[..start].trim(), content[end..].trim()),
+        None => (content.trim(), ""),
     }
 }
 
@@ -173,9 +176,197 @@ pub(crate) fn scratch_header(content: &str) -> Option<(usize, usize)> {
 
 const SCRATCH_HEADER: &str = "## Scratch Notes";
 
+/// The line after a body whose end the text alone does not show. If the
+/// body leaves a block open, the line that closes the block comes
+/// directly before this one. If not, a blank line does. Neither line is
+/// part of the body.
+const BODY_END: &str = "<!-- tisket: end of body -->";
+
+/// Where a code block or an HTML block starts that never closes, so
+/// that it takes in all text after it.
+fn open_block(text: &str) -> Option<usize> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    // The parser reports no missing end. A heading put after the text
+    // shows it: the heading is found only when no block is open.
+    let probe = format!("{text}\n\n{SCRATCH_HEADER}");
+    let heading = probe.len() - SCRATCH_HEADER.len();
+    let mut last = None;
+    for (event, range) in Parser::new(&probe).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) if range.start == heading => return None,
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => last = Some(range.start),
+            _ => {}
+        }
+    }
+    last
+}
+
+/// The lines of a body that start with the scratch header, with the
+/// index of each. Such a line can be an example, or the start of notes
+/// that read as body text.
+pub(crate) fn header_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    body.lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with(SCRATCH_HEADER))
+        .map(|(i, line)| (i, line.trim_end()))
+}
+
+/// The first of those lines in `stored` that `new` does not hold. A line
+/// that `stored` holds twice must be in `new` twice. A line that `new`
+/// only indents is still there.
+pub(crate) fn dropped_header_line<'a>(stored: &'a str, new: &str) -> Option<(usize, &'a str)> {
+    let mut left: Vec<&str> = new.lines().map(str::trim).collect();
+    header_lines(stored).find(
+        |(_, line)| match left.iter().position(|kept| kept == line) {
+            Some(i) => {
+                left.swap_remove(i);
+                false
+            }
+            None => true,
+        },
+    )
+}
+
+/// The backticks or tildes that open the fenced block at `start`. Empty
+/// for another block.
+fn fence_at(text: &str, start: usize) -> &str {
+    let line = text[start..].trim_start();
+    let rest = match line.chars().next() {
+        Some(mark @ ('`' | '~')) => line.trim_start_matches(mark),
+        _ => line,
+    };
+    &line[..line.len() - rest.len()]
+}
+
+/// The line that closes the block the text leaves open.
+fn closing_line(text: &str) -> Option<&str> {
+    let fence = fence_at(text, open_block(text)?);
+    [
+        fence,
+        "-->",
+        "?>",
+        "]]>",
+        "</pre>",
+        "</script>",
+        "</style>",
+        "</textarea>",
+    ]
+    .into_iter()
+    .find(|line| !line.is_empty() && open_block(&format!("{text}\n{line}")).is_none())
+}
+
+/// The body without the lines `join_body_scratch` puts after it.
+fn strip_body_end(body: &str) -> &str {
+    let Some(rest) = body
+        .strip_suffix(BODY_END)
+        .filter(|rest| rest.is_empty() || rest.ends_with('\n'))
+    else {
+        return body;
+    };
+    let rest = rest.strip_suffix('\n').unwrap_or(rest);
+    let (before, last) = rest.split_at(rest.rfind('\n').map_or(0, |i| i + 1));
+    let before = before.trim_end();
+    // Someone can edit the file and remove the closing line, so the
+    // line goes only if it closes a block the body leaves open.
+    if closing_line(before) == Some(last.trim()) {
+        before
+    } else {
+        rest.trim_end()
+    }
+}
+
+/// The scratch header of a file that puts it inside a block, because
+/// the body before it leaves the block open. Versions up to 0.2.6 wrote
+/// such files, and so can an editor.
+///
+/// In a block that never closes, the first header line ends the body.
+/// If the notes hold fenced code, their first fence can close the
+/// body's block, and CommonMark then pairs every later fence wrongly.
+/// The header counts in that case if all of these are true:
+///
+/// - It has a blank line on each side, as tisket writes it.
+/// - The text after it closes all of its own blocks.
+/// - The fences of the whole text do not pair: a block stays open, or a
+///   block holds a line that opens another, such as `` ```rust ``.
+///
+/// Any other header line inside a closed block is body text.
+fn hidden_scratch_header(content: &str) -> Option<(usize, usize)> {
+    if content.trim_end().ends_with(BODY_END) {
+        return None;
+    }
+    let mut headers = Vec::new();
+    let mut start = 0;
+    for line in content.split_inclusive('\n') {
+        let end = start + line.len();
+        if line.trim_end() == SCRATCH_HEADER {
+            headers.push((start, end));
+        }
+        start = end;
+    }
+    if headers.is_empty() {
+        return None;
+    }
+
+    let open = open_block(content);
+    if let Some(block) = open
+        && let Some(header) = headers.iter().find(|(start, _)| *start > block)
+    {
+        return Some(*header);
+    }
+    let blank = |line: Option<&str>| line.is_none_or(|l| l.trim().is_empty());
+    headers.into_iter().rev().find(|&(start, end)| {
+        blank(content[..start].lines().last())
+            && blank(content[end..].lines().next())
+            && open_block(&content[end..]).is_none()
+            && (open.is_some() || holds_an_opening_fence(content, end))
+    })
+}
+
+/// True when a fenced block holds, after `from`, a line that would open
+/// a block of the same fence, such as `` ```rust ``.
+fn holds_an_opening_fence(content: &str, from: usize) -> bool {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+    let opens = |line: &str| {
+        matches!(
+            Parser::new(line).next(),
+            Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) if !info.is_empty()
+        )
+    };
+    Parser::new(content)
+        .into_offset_iter()
+        .filter(|(event, range)| {
+            matches!(
+                event,
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+            ) && range.end > from
+        })
+        .any(|(_, range)| {
+            let fence = fence_at(content, range.start);
+            // The first line of a later block is its own opening fence.
+            let own = usize::from(range.start >= from);
+            content[range.start.max(from)..range.end]
+                .lines()
+                .skip(own)
+                .any(|line| line.trim_start().starts_with(fence) && opens(line))
+        })
+}
+
 /// The text below the frontmatter: the body, then the scratch section
-/// when there are scratch notes.
+/// when there are scratch notes. When the plain text would not read
+/// back, `BODY_END` marks where the body ends.
 fn join_body_scratch(body: &str, scratch: &str) -> String {
+    if round_trips(body, scratch) {
+        return join_plain(body, scratch);
+    }
+    let body = body.trim();
+    let ended = match closing_line(body) {
+        Some(line) => format!("{body}\n{line}\n{BODY_END}"),
+        None => format!("{body}\n\n{BODY_END}"),
+    };
+    join_plain(&ended, scratch)
+}
+
+fn join_plain(body: &str, scratch: &str) -> String {
     let mut full_body = body.trim().to_string();
     if !scratch.trim().is_empty() {
         if !full_body.is_empty() {
@@ -188,11 +379,19 @@ fn join_body_scratch(body: &str, scratch: &str) -> String {
     full_body
 }
 
+/// True when the body and scratch read back from the plain text, with
+/// the header outside every block. A body that leaves a block open
+/// hides the header after it.
+fn round_trips(body: &str, scratch: &str) -> bool {
+    let plain = join_plain(body, scratch);
+    split_at_header(&plain, scratch_header(&plain)) == (body.trim(), scratch.trim())
+        && split_body_scratch(&plain) == (body.trim().to_string(), scratch.trim().to_string())
+}
+
 /// True when the parser reads back the body and scratch the writer
-/// joins. A body that leaves a code block open hides the scratch
-/// header after it, and a body that holds the header gives part of
-/// itself to the scratch section.
-pub(crate) fn round_trips(body: &str, scratch: &str) -> bool {
+/// joins. A body that holds the scratch header outside every block
+/// gives part of itself to the scratch section.
+pub(crate) fn reads_back(body: &str, scratch: &str) -> bool {
     let (b, s) = split_body_scratch(&join_body_scratch(body, scratch));
     b == body.trim() && s == scratch.trim()
 }
@@ -422,8 +621,51 @@ mod serialize_tests {
         assert_eq!((b.as_str(), s.as_str()), ("body", "note"));
     }
 
-    /// A body that leaves a fence open hides the header written after
-    /// it, so the pair does not round-trip and the write is refused.
+    /// Every body of up to three of these lines reads back with every
+    /// one of these notes, unless the body holds the header itself.
+    #[test]
+    fn a_body_without_a_header_reads_back_with_any_notes() {
+        const LINES: [&str; 12] = [
+            "",
+            "text",
+            "```",
+            "```sh",
+            "~~~",
+            "   ````",
+            "- item",
+            "<!--",
+            "-->",
+            "<pre>",
+            SCRATCH_HEADER,
+            BODY_END,
+        ];
+        const NOTES: [&str; 7] = [
+            "",
+            "note",
+            "```\nx\n```",
+            "```rust\nx\n```",
+            "```",
+            "-->",
+            "a\n\n## Scratch Notes\n\nb",
+        ];
+        for a in LINES {
+            for b in LINES {
+                for c in LINES {
+                    for sep in ["\n", "\n\n"] {
+                        let body = [a, b, c].join(sep);
+                        let whole = scratch_header(body.trim()).is_none();
+                        for notes in NOTES {
+                            assert_eq!(reads_back(&body, notes), whole, "{body:?} {notes:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A body that leaves a code block or an HTML block open hides the
+    /// header after it. The plain text does not round-trip, so the
+    /// writer closes the block first.
     #[test]
     fn an_unclosed_fence_does_not_round_trip() {
         assert!(!round_trips("Run this:\n\n```sh\nmake test", "note"));

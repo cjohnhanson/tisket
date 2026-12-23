@@ -832,7 +832,7 @@ fn a_body_changed_on_disk_during_the_edit_is_not_overwritten() {
         panic!("expected a refusal, got {:?}", app.message);
     };
     assert!(text.contains("changed on disk while you edited"), "{text}");
-    let kept = text.rsplit("your text is in ").next().unwrap();
+    let kept = kept_file(text);
     assert_eq!(std::fs::read_to_string(kept).unwrap(), "My edit.");
     std::fs::remove_file(kept).unwrap();
 }
@@ -852,8 +852,80 @@ fn a_body_whose_save_is_refused_is_kept() {
         panic!("expected a refusal, got {:?}", app.message);
     };
     assert!(text.contains("nothing written"), "{text}");
-    let kept = text.rsplit("your text is in ").next().unwrap();
+    let kept = kept_file(text);
     assert_eq!(std::fs::read_to_string(kept).unwrap(), "My edit.");
+    std::fs::remove_file(kept).unwrap();
+}
+
+/// The file a refused save names. It comes before the reason.
+fn kept_file(message: &str) -> &str {
+    message
+        .strip_prefix("nothing written; your text is in ")
+        .and_then(|rest| rest.split_once("; save refused: "))
+        .unwrap_or_else(|| panic!("{message}"))
+        .0
+}
+
+/// The refusal of a body that drops a scratch header line names two
+/// files and two ways out. All of it must be on the screen.
+#[test]
+fn a_dropped_header_line_shows_the_kept_file_and_both_ways_out() {
+    let root = tracker("dropped-line");
+    let id = "hd01-notes-that-read-as-body-text-after-an-open-comment";
+    let body = "Fix it\n\n<!-- to do\n\n## Scratch Notes\n\nparser --> store";
+    issue(
+        &root.join(".tisket/default").into_std_path_buf(),
+        id,
+        "title: Notes\nstatus: todo\n",
+        body,
+    );
+    let mut app = App::load(&root).unwrap();
+    app.save_body(id, body, "My edit.".into());
+    let Some(Message::Error(text)) = app.message.clone() else {
+        panic!("expected a refusal, got {:?}", app.message);
+    };
+    let kept = kept_file(&text);
+    let file = format!("{root}/.tisket/default/{id}.md, line 11: '## Scratch Notes'");
+    for (width, height) in [(80, 24), (120, 40)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        let screen = terminal.backend().to_string().replace(['"', '\n', ' '], "");
+        for part in [
+            &format!("nothing written; your text is in {kept}"),
+            file.as_str(),
+            "copy that text, delete the line from the file, add the text with tisket scratch append, then save again.",
+            "For an example, delete the line from the file, then save again.",
+            "Esc dismisses",
+        ] {
+            assert!(
+                screen.contains(&part.replace(' ', "")),
+                "{width}x{height} lacks {part:?}:\n{}",
+                terminal.backend()
+            );
+        }
+    }
+    std::fs::remove_file(kept).unwrap();
+}
+
+/// A screen too small for the whole error still shows the kept file.
+#[test]
+fn a_small_screen_cuts_the_reason_before_the_kept_file() {
+    let mut app = App::load(&tracker("small-screen")).unwrap();
+    app.save_body("no-such-issue", "", "My edit.".into());
+    let Some(Message::Error(text)) = app.message.clone() else {
+        panic!("expected a refusal, got {:?}", app.message);
+    };
+    let kept = kept_file(&text);
+    app.message = Some(Message::Error(format!("{text} {}", "word ".repeat(200))));
+    let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+    terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+    let screen = terminal.backend().to_string().replace(['"', '\n', ' '], "");
+    assert!(screen.contains(kept), "{}", terminal.backend());
+    assert!(screen.starts_with("tisket"), "{}", terminal.backend());
+    // The third pane row, then the error: the panes keep their borders.
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(5, 3)].symbol(), "━", "{}", terminal.backend());
+    assert_eq!(buffer[(1, 4)].symbol(), "n", "{}", terminal.backend());
     std::fs::remove_file(kept).unwrap();
 }
 
@@ -915,7 +987,7 @@ fn a_note_whose_save_is_refused_is_kept() {
         panic!("expected a refusal, got {:?}", app.message);
     };
     assert!(text.contains("nothing written"), "{text}");
-    let kept = text.rsplit("your text is in ").next().unwrap();
+    let kept = kept_file(text);
     assert_eq!(std::fs::read_to_string(kept).unwrap(), "important finding");
     std::fs::remove_file(kept).unwrap();
 }

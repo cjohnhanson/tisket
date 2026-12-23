@@ -171,7 +171,12 @@ pub enum Command {
     ///
     /// - In a `shared: true` tracker, a clone cannot reach a dependency.
     ///
-    /// The command exits non-zero when it finds any.
+    /// - An issue body holds a line starting with `## Scratch Notes`. Text
+    ///   below it may be scratch notes that tisket reads as body text. An
+    ///   example in a code block is allowed, so this is a warning.
+    ///
+    /// The command exits non-zero for any problem; a warning alone does
+    /// not change the exit code.
     Check,
 
     /// Serve this tracker over the Model Context Protocol
@@ -1047,6 +1052,13 @@ pub fn run_command(root: &camino::Utf8Path, command: Command) -> crate::Result<(
             let repo = Repo::open(root)?;
             let ws = crate::workspace::Workspace::open(root)?;
             let findings = ws.check(root);
+            let warnings = ws.check_warnings();
+            if !warnings.is_empty() {
+                println!("{} warning(s):", warnings.len());
+                for w in &warnings {
+                    println!("  {} → {}", w.source, w.target);
+                }
+            }
             // The key stays parseable so an old tisket.yml still loads,
             // but nothing reads it: prime is a pure function of the
             // binary, and policy text belongs to whoever assembles the

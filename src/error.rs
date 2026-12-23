@@ -82,12 +82,26 @@ pub enum Error {
     )]
     IssueExistsInProject(String, String),
 
-    /// The parser would not read back the body and scratch the writer
-    /// joins, so writing would hide or move the scratch notes.
+    /// The body holds a scratch header, so part of it would read back as
+    /// scratch notes. A create gives the path the issue would have had,
+    /// so the message does not speak of an existing file.
     #[error(
-        "issue '{path}' is unchanged: body text contains an unclosed code block or a '## Scratch Notes' heading. Close the code block or remove the heading from the body, then run again. Use tisket scratch append or tisket scratch write for scratch notes."
+        "nothing was written to '{path}': the body contains a '## Scratch Notes' header outside any code or HTML block. Text below it would become scratch notes. Remove the header from the body. Add notes with tisket scratch append or tisket scratch write."
     )]
     ScratchUnreadable { path: String },
+
+    /// A new body drops a stored line that starts with the scratch
+    /// header. The text below the line can be scratch notes that read as
+    /// body text, and the same bytes can be an example, so a person
+    /// decides. `line` counts from 1 in the file.
+    #[error(
+        "{path}, line {line}: '{text}' is missing from the new body; text below it would be deleted. Tisket cannot tell notes from an example. For scratch notes, copy that text, delete the line from the file, add the text with tisket scratch append, then save again. For an example, delete the line from the file, then save again."
+    )]
+    BodyLineDropped {
+        path: String,
+        line: usize,
+        text: String,
+    },
 
     /// Text for `--body` or `--append` holds the scratch header. Writing
     /// it would give the file a second scratch section.

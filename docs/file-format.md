@@ -129,6 +129,27 @@ Tisket keeps every frontmatter key it does not model. An edit can rewrite unquot
 
 The body is everything between the closing `---` of the frontmatter and the `## Scratch Notes` header. It is free-form markdown. A blank line separates it from the frontmatter.
 
+A `## Scratch Notes` line inside a closed code block or HTML block, such as `<!--` or `<pre>`, is body text. Tisket refuses body text with this header outside a code block or HTML block.
+
+A body can leave a code block or an HTML block open. If the issue has scratch notes, tisket writes a closing line and then `<!-- tisket: end of body -->` before the header. Neither line belongs to the body. Tisket omits both from `issue show` and JSON output. In rare cases, tisket writes only the comment line after a blank line to mark an otherwise unclear body end. This example shows the added lines after a body that leaves a code block open:
+
+````text
+```sh
+make test
+```
+<!-- tisket: end of body -->
+
+## Scratch Notes
+````
+
+Tisket 0.2.6 and earlier did not write the closing line and marker described above. Tisket reads notes in these files if the block stays open to the end, or if fences in the notes do not pair with the body's fences. The next write adds the lines.
+
+Some files remain ambiguous because the same text can be an example. Tisket reads notes as body text when they close the body's block. This includes `-->` after an open `<!--`, even as an arrow, and any `>` after an open `<!DOCTYPE`. It also includes `?>` after `<?`, `]]>` after `<![CDATA[`, and an end tag such as `</pre>`. One lone fence of the same kind has the same effect. Tisket also reads a longer heading such as `## Scratch Notes from Monday` as body text. The same applies to the header directly after an HTML tag line with no blank line between. Version 0.2.6 read both as scratch notes.
+
+The opposite also occurs. If a closed example holds the header between blank lines and a later code block without a language stays open, tisket reads the text after that header as scratch notes.
+
+If a stored body holds a line starting with `## Scratch Notes`, `issue edit --body` refuses a new body that omits that line. A new body can indent the line. The error names the line and gives the steps. `tisket check` warns about each file with such a line in its body.
+
 ### Scratch Notes
 
 The `## Scratch Notes` section is optional and comes at the end of the file. Use it for agent working notes, short-lived context, and observations during the work. Manage it with the `tisket scratch` commands, or edit the file directly.

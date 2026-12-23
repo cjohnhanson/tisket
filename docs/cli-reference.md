@@ -587,7 +587,9 @@ Report the problems that the declarations create:
 
 - In a `shared: true` tracker, a clone cannot reach a dependency.
 
-The command exits non-zero when it finds any.
+- An issue body holds a line starting with `## Scratch Notes`. Text below it may be scratch notes that tisket reads as body text. An example in a code block is allowed, so this is a warning.
+
+The command exits non-zero for any problem; a warning alone does not change the exit code.
 
 ### Flags
 
