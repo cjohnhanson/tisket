@@ -75,6 +75,9 @@ gix = { version = "0.87", default-features = false, features = ["basic", "sha1"]
 mdstore = { version = "0.5", package = "mdstore-core", features = ["mcp"] }
 sigpipe = "0.1.3"
 diataxis = { version = "0.1", default-features = false, features = ["cli"] }
+# Finds the scratch header as a CommonMark heading, so a header inside
+# a code block stays body text. Already in the tree through diataxis.
+pulldown-cmark = { version = "0.13", default-features = false }
 # The terminal UI, `tisket tui`. ratatui re-exports the crossterm it
 # was built against, so the two cannot drift apart. ratatui-textarea is
 # the ratatui organisation's maintained successor to tui-textarea, and

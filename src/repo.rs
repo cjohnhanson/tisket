@@ -160,6 +160,11 @@ impl Repo {
         body: &str,
         scratch: &str,
     ) -> Result<String> {
+        if !issue::round_trips(body, scratch) {
+            return Err(Error::ScratchUnreadable {
+                path: source.to_string(),
+            });
+        }
         issue::serialize_issue(fm, body, scratch).map_err(|reason| Error::FrontmatterUnwritable {
             path: source.to_string(),
             reason,
@@ -764,6 +769,15 @@ impl Repo {
 
         if let Some(p) = opts.priority {
             fm.priority = Some(p.to_string());
+        }
+
+        // Body text that holds a scratch header would give the file a
+        // second scratch section, or replace the stored notes with a
+        // stale copy. The scratch commands own that section.
+        for text in [opts.body, opts.append].into_iter().flatten() {
+            if issue::scratch_header(text).is_some() {
+                return Err(Error::BodyHoldsScratch);
+            }
         }
 
         if let Some(new_body) = opts.body {
@@ -1638,5 +1652,116 @@ mod no_overwrite_tests {
         );
         assert_eq!(read(&base, ".tisket/default/.closed/aaaa-same.md"), CLOSED);
         assert_eq!(read(&base, ".tisket/other/.closed/aaaa-same.md"), theirs);
+    }
+}
+
+#[cfg(test)]
+mod body_scratch_header_tests {
+    use super::*;
+
+    const ISSUE: &str =
+        "---\ntitle: T\nstatus: todo\n---\n\nOriginal body.\n\n## Scratch Notes\n\nnote one\n";
+
+    fn tracker(tag: &str) -> (std::path::PathBuf, Repo) {
+        let base =
+            std::env::temp_dir().join(format!("tisket-bodyhdr-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".tisket/default")).unwrap();
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(base.join(".tisket/default/project.yml"), "name: default\n").unwrap();
+        std::fs::write(base.join(".tisket/default/aaaa-t.md"), ISSUE).unwrap();
+        let root = Utf8PathBuf::try_from(base.clone()).unwrap();
+        (base.clone(), Repo::open(&root).unwrap())
+    }
+
+    fn file(base: &std::path::Path) -> String {
+        std::fs::read_to_string(base.join(".tisket/default/aaaa-t.md")).unwrap()
+    }
+
+    /// Issue bvzk: a body that holds the scratch header used to be
+    /// written as is, which gave the file a second scratch section.
+    #[test]
+    fn edit_body_with_a_scratch_header_is_refused() {
+        let (base, repo) = tracker("body");
+        let opts = EditIssueOptions {
+            body: Some("New body.\n\n## Scratch Notes\n\nnote one\n"),
+            ..Default::default()
+        };
+        let r = repo.edit_issue("aaaa", opts);
+        assert!(matches!(r, Err(Error::BodyHoldsScratch)), "{r:?}");
+        assert_eq!(file(&base), ISSUE);
+    }
+
+    #[test]
+    fn edit_append_with_a_scratch_header_is_refused() {
+        let (base, repo) = tracker("append");
+        let opts = EditIssueOptions {
+            append: Some("more\n\n## Scratch Notes\n\nx"),
+            ..Default::default()
+        };
+        let r = repo.edit_issue("aaaa", opts);
+        assert!(matches!(r, Err(Error::BodyHoldsScratch)), "{r:?}");
+        assert_eq!(file(&base), ISSUE);
+    }
+
+    /// A header inside a code fence is an example and passes.
+    #[test]
+    fn edit_body_with_a_fenced_example_is_kept() {
+        let (base, repo) = tracker("fenced");
+        let new_body = "Example:\n\n```\n## Scratch Notes\n```";
+        let opts = EditIssueOptions {
+            body: Some(new_body),
+            ..Default::default()
+        };
+        repo.edit_issue("aaaa", opts).unwrap();
+        let iss = repo.find_issue("aaaa").unwrap();
+        assert_eq!(iss.body, new_body);
+        assert_eq!(iss.scratch, "note one");
+        assert_eq!(file(&base).matches("\n## Scratch Notes\n").count(), 2);
+    }
+
+    /// A body that leaves a fence open would hide the scratch header
+    /// written after it, and the next write would drop the notes.
+    #[test]
+    fn edit_body_with_an_unclosed_fence_is_refused() {
+        let (base, repo) = tracker("unclosed");
+        let opts = EditIssueOptions {
+            body: Some("Run this:\n\n```sh\nmake test"),
+            ..Default::default()
+        };
+        let r = repo.edit_issue("aaaa", opts);
+        assert!(matches!(r, Err(Error::ScratchUnreadable { .. })), "{r:?}");
+        assert_eq!(file(&base), ISSUE);
+    }
+
+    /// A line that opens and closes backticks is not a fence, so the
+    /// scratch section after it stays readable and single.
+    #[test]
+    fn scratch_after_an_inline_backtick_line_reads_back() {
+        let (base, repo) = tracker("inline");
+        let opts = EditIssueOptions {
+            body: Some("```tisket init``` sets it up."),
+            ..Default::default()
+        };
+        repo.edit_issue("aaaa", opts).unwrap();
+        repo.scratch_write("aaaa", "replaced").unwrap();
+        assert_eq!(repo.scratch_read("aaaa").unwrap(), "replaced");
+        assert_eq!(file(&base).matches("\n## Scratch Notes\n").count(), 1);
+    }
+
+    /// `issue create --body` keeps the body whole or refuses it.
+    #[test]
+    fn create_with_a_scratch_header_in_the_body_is_refused() {
+        let (base, repo) = tracker("create");
+        let opts = CreateIssueOptions {
+            body: Some("body\n\n## Scratch Notes\n\nfrom create".to_string()),
+            ..Default::default()
+        };
+        let r = repo.create_issue("New one", "default", opts);
+        assert!(matches!(r, Err(Error::ScratchUnreadable { .. })), "{r:?}");
+        let files = std::fs::read_dir(base.join(".tisket/default"))
+            .unwrap()
+            .count();
+        assert_eq!(files, 2, "only project.yml and the first issue");
     }
 }

@@ -4082,6 +4082,7 @@ dependencies = [
  "mdstore-core",
  "miette",
  "owo-colors",
+ "pulldown-cmark",
  "ratatui",
  "ratatui-textarea",
  "rmcp",

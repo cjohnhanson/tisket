@@ -138,32 +138,63 @@ pub fn parse_issue(content: &str) -> Result<(IssueFrontmatter, String, String)> 
 }
 
 fn split_body_scratch(content: &str) -> (String, String) {
-    // Find a scratch header that comes after a newline, in the middle of the
-    // content.
-    if let Some(pos) = content.find("\n## Scratch Notes\n") {
-        let body = content[..pos].trim().to_string();
-        let scratch = content[pos + "\n## Scratch Notes\n".len()..]
-            .trim()
-            .to_string();
-        (body, scratch)
-    } else if let Some(pos) = content.find("\n## Scratch Notes") {
-        // Handle a scratch header at the end of the file with no trailing
-        // newline.
-        let body = content[..pos].trim().to_string();
-        let after = &content[pos + "\n## Scratch Notes".len()..];
-        let scratch = after.trim().to_string();
-        (body, scratch)
-    // Handle a scratch header at the start of the content, with no body
-    // before it.
-    } else if let Some(rest) = content.strip_prefix("## Scratch Notes\n") {
-        let scratch = rest.trim().to_string();
-        (String::new(), scratch)
-    } else if let Some(after) = content.strip_prefix("## Scratch Notes") {
-        let scratch = after.trim().to_string();
-        (String::new(), scratch)
-    } else {
-        (content.trim().to_string(), String::new())
+    match scratch_header(content) {
+        Some((start, end)) => (
+            content[..start].trim().to_string(),
+            content[end..].trim().to_string(),
+        ),
+        None => (content.trim().to_string(), String::new()),
     }
+}
+
+/// Where the scratch header line is: the first level-2 heading, as
+/// CommonMark reads the text, whose line is exactly `## Scratch Notes`,
+/// trailing spaces aside. Returns the byte range of that line with its
+/// newline. A longer heading such as `## Scratch Notes from Tuesday`,
+/// or the header inside a code block, stays body text.
+pub(crate) fn scratch_header(content: &str) -> Option<(usize, usize)> {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+    Parser::new(content)
+        .into_offset_iter()
+        .find_map(|(event, range)| match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H2,
+                ..
+            }) => {
+                let start = content[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                let end = content[start..]
+                    .find('\n')
+                    .map_or(content.len(), |i| start + i + 1);
+                (content[start..end].trim_end() == SCRATCH_HEADER).then_some((start, end))
+            }
+            _ => None,
+        })
+}
+
+const SCRATCH_HEADER: &str = "## Scratch Notes";
+
+/// The text below the frontmatter: the body, then the scratch section
+/// when there are scratch notes.
+fn join_body_scratch(body: &str, scratch: &str) -> String {
+    let mut full_body = body.trim().to_string();
+    if !scratch.trim().is_empty() {
+        if !full_body.is_empty() {
+            full_body.push_str("\n\n");
+        }
+        full_body.push_str(SCRATCH_HEADER);
+        full_body.push_str("\n\n");
+        full_body.push_str(scratch.trim());
+    }
+    full_body
+}
+
+/// True when the parser reads back the body and scratch the writer
+/// joins. A body that leaves a code block open hides the scratch
+/// header after it, and a body that holds the header gives part of
+/// itself to the scratch section.
+pub(crate) fn round_trips(body: &str, scratch: &str) -> bool {
+    let (b, s) = split_body_scratch(&join_body_scratch(body, scratch));
+    b == body.trim() && s == scratch.trim()
 }
 
 /// Serialize an issue to frontmattered markdown.
@@ -199,18 +230,9 @@ pub fn serialize_issue(
         extra: fm.extra.clone(),
     };
 
-    let mut full_body = body.trim().to_string();
-    if !scratch.trim().is_empty() {
-        if !full_body.is_empty() {
-            full_body.push_str("\n\n");
-        }
-        full_body.push_str("## Scratch Notes\n\n");
-        full_body.push_str(scratch.trim());
-    }
-
     let doc = mdstore::document::Document {
         frontmatter: filled,
-        body: full_body,
+        body: join_body_scratch(body, scratch),
     };
     mdstore::document::serialize(&doc).map_err(|e| e.to_string())
 }
@@ -350,5 +372,62 @@ mod serialize_tests {
             back.extra.get("sprint").and_then(yaml_serde::Value::as_i64),
             Some(42)
         );
+    }
+
+    /// Only a line that is exactly the header starts the scratch notes.
+    /// A body heading that begins with the same words used to split the
+    /// body there, and the next `scratch write` deleted the rest of it.
+    #[test]
+    fn a_longer_heading_stays_in_the_body() {
+        let body = "intro\n\n## Scratch Notes from Tuesday\n\nmeeting text";
+        let (b, s) = split_body_scratch(&format!("{body}\n\n## Scratch Notes\n\nreal"));
+        assert_eq!(b, body);
+        assert_eq!(s, "real");
+    }
+
+    /// A header inside a fenced code block is an example, not a header.
+    #[test]
+    fn a_header_in_a_code_fence_stays_in_the_body() {
+        let body = "The file looks like this:\n\n```markdown\nbody\n\n## Scratch Notes\n\nnotes\n```\n\nafter the example";
+        let (b, s) = split_body_scratch(body);
+        assert_eq!(b, body);
+        assert_eq!(s, "");
+    }
+
+    #[test]
+    fn a_header_in_a_tilde_fence_stays_in_the_body() {
+        let body = "Example:\n\n~~~\n## Scratch Notes\n~~~";
+        assert_eq!(split_body_scratch(body), (body.to_string(), String::new()));
+    }
+
+    #[test]
+    fn a_header_in_an_indented_fence_stays_in_the_body() {
+        let body = "Example:\n\n  ```\n## Scratch Notes\n  ```";
+        assert_eq!(split_body_scratch(body), (body.to_string(), String::new()));
+    }
+
+    /// A line that opens and closes backticks is inline code, not a
+    /// fence, so the header after it is found.
+    #[test]
+    fn a_header_after_an_inline_backtick_line_is_found() {
+        let (b, s) =
+            split_body_scratch("```tisket init``` sets it up.\n\n## Scratch Notes\n\nnote");
+        assert_eq!(b, "```tisket init``` sets it up.");
+        assert_eq!(s, "note");
+    }
+
+    #[test]
+    fn a_header_with_trailing_spaces_is_found() {
+        let (b, s) = split_body_scratch("body\n\n## Scratch Notes  \n\nnote");
+        assert_eq!((b.as_str(), s.as_str()), ("body", "note"));
+    }
+
+    /// A body that leaves a fence open hides the header written after
+    /// it, so the pair does not round-trip and the write is refused.
+    #[test]
+    fn an_unclosed_fence_does_not_round_trip() {
+        assert!(!round_trips("Run this:\n\n```sh\nmake test", "note"));
+        assert!(round_trips("Run this:\n\n```sh\nmake test", ""));
+        assert!(round_trips("Run this:\n\n```sh\nmake test\n```", "note"));
     }
 }
