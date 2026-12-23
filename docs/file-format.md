@@ -148,7 +148,7 @@ Some files remain ambiguous because the same text can be an example. Tisket read
 
 The opposite also occurs. If a closed example holds the header between blank lines and a later code block without a language stays open, tisket reads the text after that header as scratch notes.
 
-If a stored body holds a line starting with `## Scratch Notes`, `issue edit --body` refuses a new body that omits that line. The error names the line and gives the steps. `tisket check` warns about each file with such a line in its body.
+If a stored body holds a line starting with `## Scratch Notes`, `issue edit --body` refuses a new body that omits that line. A new body can indent the line. The error names the line and gives the steps. `tisket check` warns about each file with such a line in its body.
 
 ### Scratch Notes
 

@@ -464,14 +464,17 @@ impl App {
     }
 
     /// Report that nothing was written, and keep the user's text, an
-    /// edited body or a note, in a private file the footer names.
+    /// edited body or a note, in a private file the footer names. The
+    /// file comes first, so a small screen cuts the reason before it.
     fn keep_text(&mut self, id: &str, reason: &str, text: &str) {
         let message = match super::keep_private(&format!("tisket-{id}-"), text) {
             Ok(path) => format!(
-                "{reason}; nothing written; your text is in {}",
+                "nothing written; your text is in {}; save refused: {reason}",
                 path.display()
             ),
-            Err(e) => format!("{reason}; nothing written; your text could not be kept: {e}"),
+            Err(e) => {
+                format!("nothing written; your text could not be kept: {e}; save refused: {reason}")
+            }
         };
         self.message = Some(Message::Error(message));
     }

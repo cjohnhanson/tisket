@@ -212,9 +212,10 @@ pub(crate) fn header_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// The first of those lines in `stored` that `new` does not hold. A line
-/// that `stored` holds twice must be in `new` twice.
+/// that `stored` holds twice must be in `new` twice. A line that `new`
+/// only indents is still there.
 pub(crate) fn dropped_header_line<'a>(stored: &'a str, new: &str) -> Option<(usize, &'a str)> {
-    let mut left: Vec<&str> = header_lines(new).map(|(_, line)| line).collect();
+    let mut left: Vec<&str> = new.lines().map(str::trim).collect();
     header_lines(stored).find(
         |(_, line)| match left.iter().position(|kept| kept == line) {
             Some(i) => {

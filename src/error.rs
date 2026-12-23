@@ -95,7 +95,7 @@ pub enum Error {
     /// body text, and the same bytes can be an example, so a person
     /// decides. `line` counts from 1 in the file.
     #[error(
-        "nothing was written to '{path}': issue edit --body replaces the whole body. The new body omits '{text}' at line {line} of the file and would delete the text below it. Tisket cannot tell whether that text is scratch notes or an example. If it is scratch notes, copy the text, delete that line from the file, add the copied text with tisket scratch append, then run the edit again. If it is only an example that may go, delete that line from the file, then run the edit again."
+        "{path}, line {line}: '{text}' is missing from the new body; text below it would be deleted. Tisket cannot tell notes from an example. For scratch notes, copy that text, delete the line from the file, add the text with tisket scratch append, then save again. For an example, delete the line from the file, then save again."
     )]
     BodyLineDropped {
         path: String,

@@ -13,13 +13,14 @@ use crate::issue::Issue;
 
 /// Draw the whole screen.
 pub fn render(app: &mut App, frame: &mut Frame) {
-    // An error takes as many rows as it needs, up to six, in every mode
-    // but the filter, which uses the footer for its input.
+    // An error takes as many rows as it needs in every mode but the
+    // filter, which uses the footer for its input. The layout below keeps
+    // one row for the header and three for the panes.
     let footer_rows = match (&app.message, &app.mode) {
         (Some(Message::Error(text)), mode) if !matches!(mode, Mode::Filter) => {
             error_paragraph(text, mode)
                 .line_count(frame.area().width)
-                .clamp(1, 6) as u16
+                .min(frame.area().height.into()) as u16
         }
         _ => 1,
     };

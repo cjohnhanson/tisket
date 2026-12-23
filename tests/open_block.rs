@@ -375,8 +375,11 @@ fn a_new_body_that_drops_a_header_line_is_refused() {
             "{text:?}: {err:?}"
         );
         let shown = err.to_string();
-        assert!(shown.contains(".tisket/default/aaaa-t.md'"), "{shown}");
-        assert!(shown.contains(&format!("'{header}' at line ")), "{shown}");
+        let place = format!(
+            "default/aaaa-t.md, line {}: '{header}'",
+            line + LINES_BEFORE
+        );
+        assert!(shown.contains(&place), "{shown}");
         assert_eq!(std::fs::read_to_string(t.path()).unwrap(), before);
     }
 }
@@ -432,6 +435,11 @@ fn a_new_body_that_keeps_the_header_line_is_saved() {
     let edited = "Text.\n\n## Scratch Notes from Monday\n\nshorter";
     t.set_body(edited).unwrap();
     assert_eq!(t.read("aaaa"), pair(edited, ""));
+
+    let t = Tracker::holding("Example:\n\n```\n## Scratch Notes\n```");
+    let indented = "- Example:\n\n  ```\n  ## Scratch Notes\n  ```";
+    t.set_body(indented).unwrap();
+    assert_eq!(t.read("aaaa"), pair(indented, ""), "only indented");
 
     let example = "```\n## Scratch Notes\n```";
     let t = Tracker::holding(&format!(
