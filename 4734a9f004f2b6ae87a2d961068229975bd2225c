@@ -1,0 +1,5 @@
+signoff[review-tests] PASS 4734a9f004f2 not applicable: diff touches only .tisket issue files 2bp3 and jn34, no source or test file changed
+signoff[review-docs] PASS 4734a9f004f2 checked every file:line, quote and commit in 2bp3 and jn34 against main d04c1bb and mdstore main; tisket check reports no problem; jn34 reproduction run on a build of main stripped the four-space indent after a title edit
+signoff[review-code] PASS 4734a9f004f2 not applicable: no source, build or CI file in the diff, only two issue markdown files
+signoff[review-deps] PASS 4734a9f004f2 not applicable: no manifest or lockfile change; Cargo.toml pin and mdstore commit claims verified as text only
+signoff[review-usability] PASS 4734a9f004f2 each acceptance line names a command, file or test a stranger can run; no process wording, employer name, home path or assistant credit in diff or commit
