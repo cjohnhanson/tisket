@@ -826,15 +826,7 @@ impl Repo {
         }
 
         for (key, value) in opts.tags {
-            // Parse the value as a number. If that fails, keep it as a string.
-            let yaml_value = if let Ok(n) = value.parse::<i64>() {
-                yaml_serde::Value::Number(n.into())
-            } else if let Ok(f) = value.parse::<f64>() {
-                yaml_serde::Value::Number(yaml_serde::Number::from(f))
-            } else {
-                yaml_serde::Value::String(value.clone())
-            };
-            fm.tags.insert(key.clone(), yaml_value);
+            fm.tags.insert(key.clone(), tag_value(value));
         }
 
         for key in opts.untags {
@@ -1171,6 +1163,23 @@ impl Repo {
         }
 
         Ok(())
+    }
+}
+
+/// The YAML value that stores a tag's text.
+///
+/// A tag can hold an identifier, so a number is stored only when it
+/// prints as the same text. Text with an exponent stays a string,
+/// because YAML and JSON print an exponent differently.
+fn tag_value(text: &str) -> yaml_serde::Value {
+    let number = if let Ok(n) = text.parse::<i64>() {
+        Some(yaml_serde::Number::from(n))
+    } else {
+        text.parse::<f64>().ok().map(yaml_serde::Number::from)
+    };
+    match number {
+        Some(n) if n.to_string() == text && !text.contains('e') => yaml_serde::Value::Number(n),
+        _ => yaml_serde::Value::String(text.to_string()),
     }
 }
 
@@ -1965,5 +1974,118 @@ mod parallel_write_tests {
             .collect();
         assert_eq!(names.len(), 30, "{names:?}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod tag_value_tests {
+    use super::*;
+    use crate::ops::IssueRecord;
+    use serde_json::json;
+
+    /// Set the tag `v` to `text`, then make an edit that names no tag.
+    /// Return the value as the file holds it, the value as JSON, and
+    /// whether `--where v:<text>` finds the issue.
+    fn stored(text: &str) -> (String, serde_json::Value, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        let file = root.join(".tisket/default/aaaa-t.md");
+        std::fs::create_dir_all(root.join(".tisket/default")).unwrap();
+        std::fs::write(root.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(root.join(".tisket/default/project.yml"), "name: default\n").unwrap();
+        std::fs::write(&file, "---\ntitle: T\nstatus: todo\n---\n\nbody\n").unwrap();
+
+        let repo = Repo::open(root).unwrap();
+        let tags = [("v".to_string(), text.to_string())];
+        let set = EditIssueOptions {
+            tags: &tags,
+            ..Default::default()
+        };
+        repo.edit_issue("aaaa", set).unwrap();
+        let unrelated = EditIssueOptions {
+            add_label: Some("x"),
+            ..Default::default()
+        };
+        repo.edit_issue("aaaa", unrelated).unwrap();
+
+        let content = std::fs::read_to_string(&file).unwrap();
+        let line = content
+            .lines()
+            .find_map(|l| l.strip_prefix("  v: "))
+            .unwrap_or_else(|| panic!("no tag line in {content}"))
+            .to_string();
+        let record = IssueRecord::from(&repo.find_issue("aaaa").unwrap());
+        let selector = selector::parse_selector(&format!("v:{text}")).unwrap();
+        let found = repo
+            .list_issues(None, None, None, None, false, &[selector])
+            .unwrap();
+        (line, record.tags["v"].clone(), found.len() == 1)
+    }
+
+    /// Check every case before failing, so one run shows each value that
+    /// changed.
+    fn check(cases: &[(&str, &str, serde_json::Value)]) {
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|(text, line, json)| {
+                let got = stored(text);
+                (got != ((*line).to_string(), json.clone(), true)).then(|| {
+                    format!(
+                        "--tag v={text}: file `{}`, JSON {}, found by --where {}",
+                        got.0, got.1, got.2
+                    )
+                })
+            })
+            .collect();
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// Text that a number would print differently stays text. The YAML
+    /// writer quotes it where a plain scalar would read as another type.
+    #[test]
+    fn a_value_that_is_not_a_plain_number_keeps_its_text() {
+        let cases = [
+            // Past the range of a float, so the YAML reader takes the
+            // plain scalar as a string and the writer adds no quotes.
+            ("35e036442344", "35e036442344"),
+            ("012345678901", "'012345678901'"),
+            ("1e5", "'1e5'"),
+            ("00123", "'00123'"),
+            ("1234567e8", "'1234567e8'"),
+            // YAML prints these two as given, but JSON prints `3e+42`.
+            ("3e42", "'3e42'"),
+            ("1e16", "'1e16'"),
+            ("1.10", "'1.10'"),
+            ("+5", "'+5'"),
+            ("-0", "'-0'"),
+            ("1_000", "1_000"),
+            ("18446744073709551615", "'18446744073709551615'"),
+            ("0x1F", "'0x1F'"),
+            ("NaN", "NaN"),
+            (".nan", "'.nan'"),
+            ("inf", "inf"),
+            (".inf", "'.inf'"),
+            ("true", "'true'"),
+            ("null", "'null'"),
+            ("", "''"),
+            ("2026-01-02T03:04:05.100Z", "2026-01-02T03:04:05.100Z"),
+        ];
+        check(&cases.map(|(text, line)| (text, line, json!(text))));
+    }
+
+    #[test]
+    fn a_plain_number_stays_a_number() {
+        check(&[
+            ("5", "5", json!(5)),
+            ("0", "0", json!(0)),
+            ("-7", "-7", json!(-7)),
+            (
+                "9223372036854775807",
+                "9223372036854775807",
+                json!(i64::MAX),
+            ),
+            ("2.5", "2.5", json!(2.5)),
+            ("2.0", "2.0", json!(2.0)),
+        ]);
     }
 }

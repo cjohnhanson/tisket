@@ -34,8 +34,9 @@ fields: `title`, `status`, `priority`, `assignee`, `due_date`, `labels`,
 `depends_on`, `children`, `created`, and `updated`. Tisket reads these
 fields to list and filter issues. The `labels`, `depends_on`, and
 `children` fields are arrays. Tisket sets the `created` and `updated`
-timestamps itself. A `tags` mapping holds your own key and value pairs,
-and any other key you write survives an edit untouched.
+timestamps itself. A `tags` mapping holds your key and value pairs;
+other keys survive edits, but edits can change unquoted numbers, so exact
+numeric text needs quotes.
 
 **Body** is free-form markdown. It comes after the closing `---` and
 before the scratch notes header, or the end of the file. Put the issue
