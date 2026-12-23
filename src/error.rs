@@ -82,11 +82,26 @@ pub enum Error {
     )]
     IssueExistsInProject(String, String),
 
-    /// The body would hide or move the scratch notes. `reason` names the
-    /// cause and the remedy. A create gives the path the issue would
-    /// have had, so the message does not speak of an existing file.
-    #[error("nothing was written to '{path}': {reason}")]
-    ScratchUnreadable { path: String, reason: &'static str },
+    /// The body holds a scratch header, so part of it would read back as
+    /// scratch notes. A create gives the path the issue would have had,
+    /// so the message does not speak of an existing file.
+    #[error(
+        "nothing was written to '{path}': the body contains a '## Scratch Notes' header outside any code or HTML block. Text below it would become scratch notes. Remove the header from the body. Add notes with tisket scratch append or tisket scratch write."
+    )]
+    ScratchUnreadable { path: String },
+
+    /// A new body drops a stored line that starts with the scratch
+    /// header. The text below the line can be scratch notes that read as
+    /// body text, and the same bytes can be an example, so a person
+    /// decides. `line` counts from 1 in the file.
+    #[error(
+        "nothing was written to '{path}': issue edit --body replaces the whole body. The new body omits '{text}' at line {line} of the file and would delete the text below it. Tisket cannot tell whether that text is scratch notes or an example. If it is scratch notes, copy the text, delete that line from the file, add the copied text with tisket scratch append, then run the edit again. If it is only an example that may go, delete that line from the file, then run the edit again."
+    )]
+    BodyLineDropped {
+        path: String,
+        line: usize,
+        text: String,
+    },
 
     /// Text for `--body` or `--append` holds the scratch header. Writing
     /// it would give the file a second scratch section.

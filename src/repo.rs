@@ -172,7 +172,6 @@ impl Repo {
         if !issue::reads_back(body, scratch) {
             return Err(Error::ScratchUnreadable {
                 path: source.to_string(),
-                reason: "body text contains a '## Scratch Notes' header outside a code block. That header would turn part of the body into scratch notes. Remove the header from the body. Add scratch notes with tisket scratch append or tisket scratch write.",
             });
         }
         issue::serialize_issue(fm, body, scratch).map_err(|reason| Error::FrontmatterUnwritable {
@@ -792,7 +791,7 @@ impl Repo {
             }
         }
 
-        let was_open = issue::leaves_block_open(&body);
+        let stored = body.clone();
         if let Some(new_body) = opts.body {
             body = new_body.to_string();
         }
@@ -806,12 +805,14 @@ impl Repo {
             }
         }
 
-        // The writer of this text is present and can close the block. A
-        // body that was open before this edit does not stop the edit.
-        if !scratch.is_empty() && !was_open && issue::leaves_block_open(&body) {
-            return Err(Error::ScratchUnreadable {
+        // Notes can read as body text, for example when they close a
+        // block the body leaves open. A new body would delete them.
+        if let Some((index, text)) = issue::dropped_header_line(&stored, &body) {
+            let before = content.find(&stored).unwrap_or(0);
+            return Err(Error::BodyLineDropped {
                 path: issue_path.to_string(),
-                reason: "the new body text leaves a code block or an HTML comment open before the stored scratch notes. Close the block or comment in the body text, then run again.",
+                line: content[..before].matches('\n').count() + index + 1,
+                text: text.to_string(),
             });
         }
 
@@ -1759,17 +1760,19 @@ mod body_scratch_header_tests {
     }
 
     /// A body that leaves a fence open would hide the scratch header
-    /// written after it, and the next write would drop the notes.
+    /// written after it, so the writer closes the fence first.
     #[test]
-    fn edit_body_with_an_unclosed_fence_is_refused() {
-        let (base, repo) = tracker("unclosed");
+    fn edit_body_with_an_unclosed_fence_keeps_the_notes() {
+        let (_base, repo) = tracker("unclosed");
+        let new_body = "Run this:\n\n```sh\nmake test";
         let opts = EditIssueOptions {
-            body: Some("Run this:\n\n```sh\nmake test"),
+            body: Some(new_body),
             ..Default::default()
         };
-        let r = repo.edit_issue("aaaa", opts);
-        assert!(matches!(r, Err(Error::ScratchUnreadable { .. })), "{r:?}");
-        assert_eq!(file(&base), ISSUE);
+        repo.edit_issue("aaaa", opts).unwrap();
+        let iss = repo.find_issue("aaaa").unwrap();
+        assert_eq!(iss.body, new_body);
+        assert_eq!(iss.scratch, "note one");
     }
 
     /// A line that opens and closes backticks is not a fence, so the

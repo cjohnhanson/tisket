@@ -469,6 +469,26 @@ impl Workspace {
         findings
     }
 
+    /// Files whose text can be legal and can also hide a fault. A body
+    /// line that starts with `## Scratch Notes` can be an example, or
+    /// the start of notes that read as body text. An example is legal,
+    /// so `tisket check` prints these and does not fail on them.
+    pub fn check_warnings(&self) -> Vec<Finding> {
+        self.snapshot
+            .member_documents(0)
+            .filter_map(|(_, entry)| {
+                let (_, line) = issue::header_lines(&entry.doc.body).next()?;
+                Some(Finding {
+                    source: issue_file(&entry.doc),
+                    target: format!(
+                        "body contains '{line}'; text below it may be scratch notes that tisket reads as body text."
+                    ),
+                    kind: "warning".to_string(),
+                })
+            })
+            .collect()
+    }
+
     /// IDs that more than one file in this tracker holds, open or
     /// closed, in any project. Each command acts on the first copy it
     /// finds, so the other copy is out of reach.
@@ -476,16 +496,10 @@ impl Workspace {
         let mut files: std::collections::BTreeMap<String, Vec<String>> =
             std::collections::BTreeMap::new();
         for (_, entry) in self.snapshot.member_documents(0) {
-            let issue = &entry.doc;
-            let dir = if issue.closed {
-                format!("{}/.closed", issue.project)
-            } else {
-                issue.project.clone()
-            };
             files
                 .entry(entry.id.clone())
                 .or_default()
-                .push(format!("{dir}/{}.md", issue.id));
+                .push(issue_file(&entry.doc));
         }
         files.into_iter().filter(|(_, f)| f.len() > 1).collect()
     }
@@ -506,6 +520,12 @@ impl Workspace {
     pub fn is_single_store(&self) -> bool {
         self.snapshot.graph.members.len() == 1
     }
+}
+
+/// The file of an issue, from the issue directory down.
+fn issue_file(issue: &Issue) -> String {
+    let closed = if issue.closed { ".closed/" } else { "" };
+    format!("{}/{closed}{}.md", issue.project, issue.id)
 }
 
 /// One problem that `check` reports.

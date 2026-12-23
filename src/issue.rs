@@ -201,9 +201,29 @@ fn open_block(text: &str) -> Option<usize> {
     last
 }
 
-/// True when the body ends inside a code block or an HTML block.
-pub(crate) fn leaves_block_open(body: &str) -> bool {
-    open_block(body).is_some()
+/// The lines of a body that start with the scratch header, with the
+/// index of each. Such a line can be an example, or the start of notes
+/// that read as body text.
+pub(crate) fn header_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    body.lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with(SCRATCH_HEADER))
+        .map(|(i, line)| (i, line.trim_end()))
+}
+
+/// The first of those lines in `stored` that `new` does not hold. A line
+/// that `stored` holds twice must be in `new` twice.
+pub(crate) fn dropped_header_line<'a>(stored: &'a str, new: &str) -> Option<(usize, &'a str)> {
+    let mut left: Vec<&str> = header_lines(new).map(|(_, line)| line).collect();
+    header_lines(stored).find(
+        |(_, line)| match left.iter().position(|kept| kept == line) {
+            Some(i) => {
+                left.swap_remove(i);
+                false
+            }
+            None => true,
+        },
+    )
 }
 
 /// The backticks or tildes that open the fenced block at `start`. Empty
@@ -642,8 +662,9 @@ mod serialize_tests {
         }
     }
 
-    /// A body that leaves a fence open hides the header written after
-    /// it, so the pair does not round-trip and the write is refused.
+    /// A body that leaves a code block or an HTML block open hides the
+    /// header after it. The plain text does not round-trip, so the
+    /// writer closes the block first.
     #[test]
     fn an_unclosed_fence_does_not_round_trip() {
         assert!(!round_trips("Run this:\n\n```sh\nmake test", "note"));

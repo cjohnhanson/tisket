@@ -198,7 +198,6 @@ fn notes_after_an_open_block_in_an_earlier_file_are_found_and_kept() {
         "Run this:\n\n~~~\nmake test",
         "Text.\n\n<!-- to do",
         "Run this:\n\n  ```\n  make test",
-        "Example:\n\n```\n## Scratch Notes\n```\n\nThen:\n\n```sh\nmake",
     ] {
         let t = Tracker::holding(&format!("{body}\n\n## Scratch Notes\n\nnote one"));
         assert_eq!(t.read("aaaa"), pair(body, "note one"));
@@ -236,9 +235,268 @@ fn notes_with_code_blocks_in_an_earlier_file_are_found_and_kept() {
         assert_eq!(t.read("aaaa"), pair("New body.", notes));
     }
 
+    let body = "Example:\n\n```\n## Scratch Notes\n```\n\nThen:\n\n```sh\nmake";
+    let t = Tracker::holding(&format!("{body}\n\n## Scratch Notes\n\nnote one"));
+    assert_eq!(t.read("aaaa"), pair(body, "note one"), "after an example");
+
     let body = "```\n\n## Scratch Notes\n\n```\n\nThen:\n\n```\nmake";
     let t = Tracker::holding(&format!("{body}\n\n## Scratch Notes\n\n```\nx\n```"));
     assert_eq!(t.read("aaaa"), pair(body, "```\nx\n```"), "the last header");
+}
+
+/// Each HTML construct with a named end hides the header as an open
+/// fence does. The notes are found, take more text, and outlive a body
+/// edit.
+#[test]
+fn notes_after_each_open_html_construct_in_an_earlier_file_are_kept() {
+    for open in [
+        "<!-- to do",
+        "<script>",
+        "<style>",
+        "<pre>",
+        "<textarea>",
+        "<?php",
+        "<!DOCTYPE",
+        "<![CDATA[",
+    ] {
+        let body = format!("Fix it\n\n{open}");
+        let t = Tracker::holding(&format!("{body}\n\n## Scratch Notes\n\nnote one"));
+        assert_eq!(t.read("aaaa"), pair(&body, "note one"));
+        t.repo.scratch_append("aaaa", "more").unwrap();
+        assert_eq!(t.read("aaaa"), pair(&body, "note one\nmore"));
+        t.set_body("Fix it now").unwrap();
+        assert_eq!(t.read("aaaa"), pair("Fix it now", "note one\nmore"));
+    }
+}
+
+/// Issue text whose notes can read as body text: the text, the line that
+/// starts the notes, and that line's number below the front matter.
+const AMBIGUOUS: [(&str, &str, usize); 16] = [
+    // The notes close the body's block.
+    (
+        "Fix it\n\n<!-- TODO\n\n## Scratch Notes\n\nparser --> store",
+        "## Scratch Notes",
+        5,
+    ),
+    (
+        "Fix it\n\n<!-- TODO\n\n## Scratch Notes\n\ndone <!-- ok -->",
+        "## Scratch Notes",
+        5,
+    ),
+    (
+        "x\n\n<!DOCTYPE html\n\n## Scratch Notes\n\n> ship it",
+        "## Scratch Notes",
+        5,
+    ),
+    (
+        "x\n\n<!DOCTYPE html\n\n## Scratch Notes\n\na --> b",
+        "## Scratch Notes",
+        5,
+    ),
+    (
+        "x\n\n<?php a\n\n## Scratch Notes\n\nb ?> c",
+        "## Scratch Notes",
+        5,
+    ),
+    (
+        "x\n\n<![CDATA[ a\n\n## Scratch Notes\n\nb ]]> c",
+        "## Scratch Notes",
+        5,
+    ),
+    (
+        "x\n\n<pre>\na\n\n## Scratch Notes\n\nb </pre> c",
+        "## Scratch Notes",
+        6,
+    ),
+    (
+        "x\n\n<script>\na\n\n## Scratch Notes\n\nb </script> c",
+        "## Scratch Notes",
+        6,
+    ),
+    (
+        "x\n\n<style>\na\n\n## Scratch Notes\n\nb </style> c",
+        "## Scratch Notes",
+        6,
+    ),
+    (
+        "Run:\n\n```sh\nmake\n\n## Scratch Notes\n\nmake lint\n```",
+        "## Scratch Notes",
+        6,
+    ),
+    (
+        "Run:\n\n~~~\nmake\n\n## Scratch Notes\n\nmake lint\n~~~",
+        "## Scratch Notes",
+        6,
+    ),
+    // A heading 0.2.6 read as the header.
+    (
+        "body\n\n## Scratch Notes from Monday\n\nnote",
+        "## Scratch Notes from Monday",
+        3,
+    ),
+    (
+        "body\n\n## Scratch Notes ##\n\nnote",
+        "## Scratch Notes ##",
+        3,
+    ),
+    (
+        "body\r\n\r\n## Scratch Notes ##\r\n\r\nnote",
+        "## Scratch Notes ##",
+        3,
+    ),
+    // No blank line after an HTML tag line.
+    (
+        "body\n\n<div>x</div>\n## Scratch Notes\n\nnote",
+        "## Scratch Notes",
+        4,
+    ),
+    // An example, then notes in a block of their own.
+    (
+        "```\n## Scratch Notes\n```\n\n<!-- a\n\n## Scratch Notes\n\nb --> c",
+        "## Scratch Notes",
+        2,
+    ),
+];
+
+/// `holding` puts five lines before the text.
+const LINES_BEFORE: usize = 5;
+
+/// A new body without the line is refused, and the file keeps every
+/// byte. The error names the file and the line.
+#[test]
+fn a_new_body_that_drops_a_header_line_is_refused() {
+    for (text, header, line) in AMBIGUOUS {
+        let t = Tracker::holding(text);
+        let before = std::fs::read_to_string(t.path()).unwrap();
+        let err = t.set_body("New body.").unwrap_err();
+        assert!(
+            matches!(&err, tisket::Error::BodyLineDropped { line: l, text: h, .. }
+                if *l == line + LINES_BEFORE && h == header),
+            "{text:?}: {err:?}"
+        );
+        let shown = err.to_string();
+        assert!(shown.contains(".tisket/default/aaaa-t.md'"), "{shown}");
+        assert!(shown.contains(&format!("'{header}' at line ")), "{shown}");
+        assert_eq!(std::fs::read_to_string(t.path()).unwrap(), before);
+    }
+}
+
+fn delete_line(t: &Tracker, number: usize) {
+    let text = std::fs::read_to_string(t.path()).unwrap();
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    assert!(lines[number - 1].starts_with("## Scratch Notes"));
+    lines.remove(number - 1);
+    std::fs::write(t.path(), lines.concat()).unwrap();
+}
+
+/// The first way out of the refusal: delete the line, add the copied
+/// text as notes, and run the edit again.
+#[test]
+fn the_steps_for_notes_keep_them() {
+    for (text, header, line) in AMBIGUOUS {
+        if text.matches("## Scratch Notes").count() > 1 {
+            continue;
+        }
+        let notes = text.split_once(header).unwrap().1.trim();
+        let t = Tracker::holding(text);
+        t.set_body("New body.").unwrap_err();
+        delete_line(&t, line + LINES_BEFORE);
+        t.repo.scratch_append("aaaa", notes).unwrap();
+        t.set_body("New body.").unwrap();
+        assert_eq!(t.read("aaaa"), pair("New body.", notes), "{text:?}");
+    }
+}
+
+/// The second way out: the line is an example, so delete it and run the
+/// edit again. Notes under a header of their own stay.
+#[test]
+fn the_steps_for_an_example_replace_the_body() {
+    let example = "Example:\n\n```\n## Scratch Notes\n\nx\n```";
+    for (text, notes) in [
+        (example.to_string(), ""),
+        (format!("{example}\n\n## Scratch Notes\n\nreal"), "real"),
+    ] {
+        let t = Tracker::holding(&text);
+        t.set_body("New body.").unwrap_err();
+        delete_line(&t, 4 + LINES_BEFORE);
+        t.set_body("New body.").unwrap();
+        assert_eq!(t.read("aaaa"), pair("New body.", notes));
+    }
+}
+
+/// A new body that holds the line is an ordinary edit. If the stored
+/// body holds the line twice, one copy in the new body is not enough.
+#[test]
+fn a_new_body_that_keeps_the_header_line_is_saved() {
+    let t = Tracker::holding("Body.\n\n## Scratch Notes from Monday\n\nnote");
+    let edited = "Text.\n\n## Scratch Notes from Monday\n\nshorter";
+    t.set_body(edited).unwrap();
+    assert_eq!(t.read("aaaa"), pair(edited, ""));
+
+    let example = "```\n## Scratch Notes\n```";
+    let t = Tracker::holding(&format!(
+        "{example}\n\n<!-- a\n\n## Scratch Notes\n\nb --> c"
+    ));
+    let err = t.set_body(example).unwrap_err();
+    assert!(
+        matches!(err, tisket::Error::BodyLineDropped { line: 12, .. }),
+        "{err:?}"
+    );
+}
+
+/// Every write that does not replace the body still works on such a
+/// file, and keeps the whole body.
+#[test]
+fn other_writes_keep_an_ambiguous_body() {
+    for (text, _, _) in AMBIGUOUS {
+        let t = Tracker::holding(text);
+        t.set_status("aaaa");
+        t.repo.scratch_write("aaaa", "more").unwrap();
+        t.repo.close_issue("aaaa", None).unwrap();
+        assert_eq!(t.read("aaaa"), pair(text, "more"));
+    }
+}
+
+/// The whole-body write behind the terminal UI follows the same rule.
+#[test]
+fn the_shared_body_write_refuses_too() {
+    let t = Tracker::holding(AMBIGUOUS[0].0);
+    let root = Utf8PathBuf::try_from(t.dir.path().to_path_buf()).unwrap();
+    let ws = tisket::workspace::Workspace::open(&root).unwrap();
+    let err = tisket::ops::set_body(&t.repo, &ws, "aaaa-t", "New body.").unwrap_err();
+    assert!(
+        matches!(err, tisket::Error::BodyLineDropped { .. }),
+        "{err:?}"
+    );
+}
+
+/// An example in a closed block is legal, so `check` warns and passes.
+#[test]
+fn check_warns_about_a_header_line_in_a_body() {
+    let check = |t: &Tracker| {
+        let config = t.dir.path().join("user.yml");
+        std::fs::write(&config, "").unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tisket"))
+            .arg("--root")
+            .arg(t.dir.path())
+            .arg("--user-config")
+            .arg(&config)
+            .arg("check")
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let t = Tracker::holding(AMBIGUOUS[0].0);
+    let (code, out) = check(&t);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("1 warning(s):\n  default/aaaa-t.md → body contains '## Scratch Notes'"),
+        "{out}"
+    );
+    assert!(out.ends_with("no problems found\n"), "{out}");
+
+    let t = Tracker::holding("Body.\n\n## Scratch Notes\n\nnote");
+    assert_eq!(check(&t), (Some(0), "no problems found\n".to_string()));
 }
 
 /// The block that stays open to the end of the file holds the header,
@@ -324,21 +582,23 @@ fn a_refused_create_says_what_is_true() {
     assert!(issues.unwrap().is_empty());
 }
 
-/// An edit that opens a block in front of stored notes is refused with
-/// the cause and the remedy. Later edits of an open body are not.
+/// An edit can open a block in front of stored notes, by a new body or
+/// by added text.
 #[test]
-fn an_edit_that_opens_a_block_before_notes_names_the_block() {
-    let t = Tracker::holding("Body.\n\n## Scratch Notes\n\nnote one");
-    let err = t.set_body("```sh\nmake").unwrap_err().to_string();
-    assert!(err.starts_with("nothing was written"), "{err}");
-    assert!(err.contains("leaves a code block or an HTML"), "{err}");
-    assert_eq!(t.read("aaaa"), pair("Body.", "note one"));
+fn an_edit_that_opens_a_block_keeps_the_notes() {
+    for notes in ["note one", "a --> b", "make lint\n```", "```\nx\n```"] {
+        for open in ["```sh\nmake", "<!-- a", "<?php\nx", "<pre>\nx"] {
+            let t = Tracker::holding(&format!("Body.\n\n## Scratch Notes\n\n{notes}"));
+            t.set_body(open).unwrap();
+            assert_eq!(t.read("aaaa"), pair(open, notes));
 
-    let t = Tracker::holding("```sh\nmake\n\n## Scratch Notes\n\nnote one");
-    t.set_body("```sh\nmake all").unwrap();
-    assert_eq!(t.read("aaaa"), pair("```sh\nmake all", "note one"));
-
-    let t = Tracker::holding("Body.");
-    t.set_body("```sh\nmake").unwrap();
-    assert_eq!(t.read("aaaa"), pair("```sh\nmake", ""));
+            let t = Tracker::holding(&format!("Body.\n\n## Scratch Notes\n\n{notes}"));
+            let opts = EditIssueOptions {
+                append: Some(open),
+                ..Default::default()
+            };
+            t.repo.edit_issue("aaaa", opts).unwrap();
+            assert_eq!(t.read("aaaa"), pair(&format!("Body.\n\n{open}"), notes));
+        }
+    }
 }
