@@ -121,9 +121,9 @@ tags:
 
 Tisket writes a null field as `null`, so an unset priority reads `priority: null`. A modelled string that YAML would read as a number is quoted, so a priority set to `1` reads `priority: '1'`. A list is written one item per line.
 
-`tags` is the exception, because its values are not modelled as strings. A tag value that looks like a number is written as one, so `--tag sprint=12` reads `sprint: 12` and `--format json` reports `"sprint": 12`. A caller that reads `tags` accepts a string or a number.
+`--tag` stores a value as a number only if the number prints as the same text and the text has no exponent. `--tag sprint=12` gives `sprint: 12` and JSON `"sprint": 12`. Other values stay strings with unchanged text, including `3e42`. Tisket quotes a string that it would otherwise read as another type: `--tag version=1.10` gives `version: '1.10'` and JSON `"version": "1.10"`. `--where <key>:<value>` finds issues with the text given to `--tag`, except for `label`, `status`, and `project`. For these keys, `--where` reads issue fields. Callers that read `tags` must accept strings or numbers.
 
-A key this table does not name survives an edit. Tisket keeps every frontmatter key it does not model, so another tool can add one and tisket will not drop it.
+Tisket keeps every frontmatter key it does not model. An edit can rewrite unquoted numbers under `tags` or keys tisket does not model, including numbers you or another tool write. For example, `1.10` becomes `1.1`. Use quotes to keep the exact text: `'1.10'`.
 
 ### Body
 

@@ -73,6 +73,13 @@ transitions:
       files:
         - path: ".tisket/bugs/"
           ignore: true
+  - name: "set identifier tags, then make an unrelated edit"
+    command: "tisket issue edit fix-the-widget --tag hex=35e036442344 --tag zeros=012345678901 --tag version=1.10 --tag estimate=5 && tisket issue edit fix-the-widget --add-label later"
+    target: "../has-identifier-tags"
+    comparators:
+      files:
+        - path: ".tisket/bugs/"
+          ignore: true
 
 assertions:
   - name: "issue list shows issue"

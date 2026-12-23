@@ -1,0 +1,29 @@
+assertions:
+  # --- A second edit ran after the tags were set ---
+  - name: "label from the second edit is present"
+    command: "tisket issue show fix-the-widget --format json | jq -e '.labels == [\"later\"]'"
+
+  # --- JSON keeps the text given to --tag ---
+  - name: "show json keeps the text of each identifier"
+    command: "tisket issue show fix-the-widget --format json | jq -c '[.tags.hex, .tags.zeros, .tags.version]'"
+    stdout: "[\"35e036442344\",\"012345678901\",\"1.10\"]\n"
+
+  - name: "show json keeps a plain integer as a number"
+    command: "tisket issue show fix-the-widget --format json | jq -c '.tags.estimate'"
+    stdout: "5\n"
+
+  # --- The same text finds the issue ---
+  - name: "list --where finds a value that reads as a float past its range"
+    command: "tisket issue list --where hex:35e036442344 | grep -q 'fix-the-widget'"
+
+  - name: "list --where finds a value with a leading zero"
+    command: "tisket issue list --where zeros:012345678901 | grep -q 'fix-the-widget'"
+
+  - name: "list --where finds a value with a trailing zero"
+    command: "tisket issue list --where version:1.10 | grep -q 'fix-the-widget'"
+
+  - name: "list --where finds a plain integer"
+    command: "tisket issue list --where estimate:5 | grep -q 'fix-the-widget'"
+
+  - name: "list --where version:1.1 finds nothing"
+    command: "! tisket issue list --where version:1.1 | grep -q 'fix-the-widget'"
