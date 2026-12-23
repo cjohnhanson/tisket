@@ -151,6 +151,15 @@ impl Repo {
             .map_err(|e| Error::Store(e.to_string()))
     }
 
+    /// Take the tracker's write lock. Every public method that reads
+    /// an issue and writes it back holds the lock from the read to the
+    /// write, so a parallel writer cannot write over a change it never
+    /// read. Such a method takes it once, at its start, and calls only
+    /// helpers that do not take it again.
+    fn lock(&self) -> Result<mdstore::confined::StoreLock> {
+        self.issues.lock().map_err(|e| Error::Store(e.to_string()))
+    }
+
     /// Serialize an issue read from `source`. Front matter the YAML
     /// writer cannot emit is refused with that file's path, before
     /// anything is written.
@@ -485,6 +494,7 @@ impl Repo {
         project: &str,
         opts: CreateIssueOptions,
     ) -> Result<String> {
+        let _lock = self.lock()?;
         // Verify that the project exists.
         let _project_config = self.load_project(project)?;
 
@@ -741,6 +751,7 @@ impl Repo {
     }
 
     pub fn edit_issue(&self, id: &str, opts: EditIssueOptions<'_>) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
         if iss.closed {
             return Err(Error::IssueClosed(id.into()));
@@ -844,6 +855,7 @@ impl Repo {
     }
 
     pub fn scratch_append(&self, id: &str, text: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
         let project_dir = self.tisket_dir().join(&iss.project);
         let issue_path = if iss.closed {
@@ -864,6 +876,7 @@ impl Repo {
     }
 
     pub fn scratch_write(&self, id: &str, text: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
         let project_dir = self.tisket_dir().join(&iss.project);
         let issue_path = if iss.closed {
@@ -883,6 +896,7 @@ impl Repo {
     }
 
     pub fn move_issue(&self, id: &str, target_project: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
 
         // Verify that the target project exists.
@@ -933,6 +947,7 @@ impl Repo {
     /// Add a `## Scratch Notes` section to the issue file. Do nothing if the
     /// file already has one.
     pub fn ensure_scratch_notes(&self, id: &str) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
         if iss.closed {
             return Ok(());
@@ -954,6 +969,7 @@ impl Repo {
     }
 
     pub fn close_issue(&self, id: &str, status: Option<&str>) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
         if iss.closed {
             return Err(Error::IssueAlreadyClosed(id.into()));
@@ -985,6 +1001,7 @@ impl Repo {
     }
 
     pub fn reopen_issue(&self, id: &str, status: Option<&str>) -> Result<()> {
+        let _lock = self.lock()?;
         let iss = self.find_issue(id)?;
         if !iss.closed {
             return Err(Error::IssueNotClosed(id.into()));
@@ -1023,6 +1040,7 @@ impl Repo {
     /// Give a closed issue another terminal status, in one write. The
     /// issue stays under `.closed`.
     pub fn set_closed_status(&self, id: &str, status: Status) -> Result<()> {
+        let _lock = self.lock()?;
         if !status.is_terminal() {
             return Err(Error::InvalidStatus {
                 status: status.to_string(),
@@ -1763,5 +1781,189 @@ mod body_scratch_header_tests {
             .unwrap()
             .count();
         assert_eq!(files, 2, "only project.yml and the first issue");
+    }
+}
+
+#[cfg(test)]
+mod parallel_write_tests {
+    use super::*;
+
+    /// Two writers, each with its own tracker handle as two processes
+    /// would have, append to one issue at once. Without one lock around
+    /// each read-modify-write, a write based on a stale read drops the
+    /// other writer's line.
+    #[test]
+    fn parallel_scratch_appends_lose_no_line() {
+        let base = std::env::temp_dir().join(format!("tisket-parallel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".tisket/default")).unwrap();
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(base.join(".tisket/default/project.yml"), "name: default\n").unwrap();
+        std::fs::write(
+            base.join(".tisket/default/aaaa-shared.md"),
+            "---\ntitle: Shared\nstatus: todo\n---\n\nbody\n",
+        )
+        .unwrap();
+        let root = Utf8PathBuf::try_from(base.clone()).unwrap();
+
+        let writers: Vec<_> = (0..2)
+            .map(|w| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let repo = Repo::open(&root).unwrap();
+                    for i in 0..40 {
+                        repo.scratch_append("aaaa", &format!("w{w}-{i}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+
+        let scratch = Repo::open(&root)
+            .unwrap()
+            .find_issue("aaaa")
+            .unwrap()
+            .scratch;
+        let lines = scratch.lines().filter(|l| l.starts_with('w')).count();
+        assert_eq!(lines, 80, "{scratch}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A tracker with projects `default` and `other`, and issue aaaa in
+    /// `default`.
+    fn tracker(tag: &str) -> (std::path::PathBuf, Utf8PathBuf) {
+        let base = std::env::temp_dir().join(format!("tisket-race-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for project in ["default", "other"] {
+            std::fs::create_dir_all(base.join(format!(".tisket/{project}"))).unwrap();
+            std::fs::write(
+                base.join(format!(".tisket/{project}/project.yml")),
+                format!("name: {project}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        std::fs::write(
+            base.join(".tisket/default/aaaa-shared.md"),
+            "---\ntitle: Shared\nstatus: todo\n---\n\nbody\n",
+        )
+        .unwrap();
+        let root = Utf8PathBuf::try_from(base.clone()).unwrap();
+        (base, root)
+    }
+
+    /// Run `a` and `b` 30 times each, at once, each on its own tracker
+    /// handle as two processes would have.
+    fn race(
+        root: &Utf8Path,
+        a: impl Fn(&Repo, usize) + Send + 'static,
+        b: impl Fn(&Repo, usize) + Send + 'static,
+    ) {
+        let (ra, rb) = (root.to_owned(), root.to_owned());
+        let ta = std::thread::spawn(move || {
+            let repo = Repo::open(&ra).unwrap();
+            (0..30).for_each(|i| a(&repo, i));
+        });
+        let tb = std::thread::spawn(move || {
+            let repo = Repo::open(&rb).unwrap();
+            (0..30).for_each(|i| b(&repo, i));
+        });
+        ta.join().unwrap();
+        tb.join().unwrap();
+    }
+
+    fn count(text: &str, prefix: &str) -> usize {
+        text.lines().filter(|l| l.starts_with(prefix)).count()
+    }
+
+    fn append_scratch(repo: &Repo, i: usize) {
+        repo.scratch_append("aaaa", &format!("s{i}")).unwrap();
+    }
+
+    fn append_body(repo: &Repo, i: usize) {
+        let text = format!("e{i}");
+        let opts = EditIssueOptions {
+            append: Some(&text),
+            ..Default::default()
+        };
+        repo.edit_issue("aaaa", opts).unwrap();
+    }
+
+    /// edit_issue beside scratch_append.
+    #[test]
+    fn parallel_edits_and_scratch_appends_lose_nothing() {
+        let (base, root) = tracker("edit");
+        race(&root, append_scratch, append_body);
+        let iss = Repo::open(&root).unwrap().find_issue("aaaa").unwrap();
+        assert_eq!(count(&iss.scratch, "s"), 30, "{}", iss.scratch);
+        assert_eq!(count(&iss.body, "e"), 30, "{}", iss.body);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// scratch_write beside edit_issue: the body edits survive.
+    #[test]
+    fn parallel_scratch_writes_keep_body_edits() {
+        let (base, root) = tracker("swrite");
+        race(
+            &root,
+            |repo, i| repo.scratch_write("aaaa", &format!("w{i}")).unwrap(),
+            append_body,
+        );
+        let iss = Repo::open(&root).unwrap().find_issue("aaaa").unwrap();
+        assert_eq!(count(&iss.body, "e"), 30, "{}", iss.body);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// close_issue, set_closed_status and reopen_issue beside
+    /// scratch_append.
+    #[test]
+    fn parallel_close_and_reopen_lose_no_scratch_line() {
+        let (base, root) = tracker("close");
+        race(&root, append_scratch, |repo, _| {
+            repo.close_issue("aaaa", None).unwrap();
+            repo.set_closed_status("aaaa", Status::Cancelled).unwrap();
+            repo.reopen_issue("aaaa", None).unwrap();
+        });
+        let iss = Repo::open(&root).unwrap().find_issue("aaaa").unwrap();
+        assert_eq!(count(&iss.scratch, "s"), 30, "{}", iss.scratch);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// move_issue beside scratch_append.
+    #[test]
+    fn parallel_moves_lose_no_scratch_line() {
+        let (base, root) = tracker("move");
+        race(&root, append_scratch, |repo, i| {
+            let to = if i % 2 == 0 { "other" } else { "default" };
+            repo.move_issue("aaaa", to).unwrap();
+        });
+        let iss = Repo::open(&root).unwrap().find_issue("aaaa").unwrap();
+        assert_eq!(count(&iss.scratch, "s"), 30, "{}", iss.scratch);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Two create_issue loops create the same 30 titles at once. A slug
+    /// is unique, so one of each pair is refused and each slug has one
+    /// file.
+    #[test]
+    fn parallel_creates_of_one_title_make_one_issue() {
+        let (base, root) = tracker("create");
+        let create = |repo: &Repo, i| {
+            let r = repo.create_issue(&format!("t{i}"), "default", CreateIssueOptions::default());
+            assert!(
+                matches!(r, Ok(_) | Err(Error::IssueAlreadyExists(_))),
+                "{r:?}"
+            );
+        };
+        race(&root, create, create);
+        let names: Vec<String> = std::fs::read_dir(base.join(".tisket/default"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".md") && n != "aaaa-shared.md")
+            .collect();
+        assert_eq!(names.len(), 30, "{names:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
