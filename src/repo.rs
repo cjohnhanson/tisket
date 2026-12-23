@@ -881,6 +881,19 @@ impl Repo {
         let source_dir = self.tisket_dir().join(&iss.project);
         let target_dir = self.tisket_dir().join(target_project);
 
+        // The rename replaces whatever has the target name, so an issue
+        // of the same ID in the target project, open or closed, would be
+        // lost.
+        let file_name = format!("{}.md", iss.id);
+        if target_dir.join(&file_name).exists()
+            || target_dir.join(".closed").join(&file_name).exists()
+        {
+            return Err(Error::IssueExistsInProject(
+                iss.id.clone(),
+                target_project.to_string(),
+            ));
+        }
+
         let (source_path, target_path) = if iss.closed {
             let closed_source = source_dir.join(".closed").join(format!("{}.md", iss.id));
             let closed_target_dir = target_dir.join(".closed");
@@ -940,6 +953,9 @@ impl Repo {
         let issue_path = project_dir.join(format!("{}.md", iss.id));
         let closed_dir = project_dir.join(".closed");
         let closed_path = closed_dir.join(format!("{}.md", iss.id));
+        if closed_path.exists() {
+            return Err(Error::ClosedCopyExists(iss.id.clone()));
+        }
 
         let content = self.read_issue_file(&issue_path)?;
         let (mut fm, body, scratch) = issue::parse_issue(&content)?;
@@ -1545,5 +1561,82 @@ mod unwritable_frontmatter_tests {
             std::fs::read_to_string(base.join(".tisket/default/.closed/aaaa-real.md")).unwrap(),
             closed
         );
+    }
+}
+
+#[cfg(test)]
+mod no_overwrite_tests {
+    use super::*;
+
+    const OPEN: &str = "---\ntitle: Open copy\nstatus: todo\n---\n\nopen body\n";
+    const CLOSED: &str = "---\ntitle: Closed copy\nstatus: done\n---\n\nclosed body\n";
+
+    fn tracker(tag: &str) -> (std::path::PathBuf, Repo) {
+        let base =
+            std::env::temp_dir().join(format!("tisket-overwrite-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for project in ["default", "other"] {
+            std::fs::create_dir_all(base.join(format!(".tisket/{project}"))).unwrap();
+            std::fs::write(
+                base.join(format!(".tisket/{project}/project.yml")),
+                format!("name: {project}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(base.join("tisket.yml"), "tisket_dir: .tisket\n").unwrap();
+        let root = Utf8PathBuf::try_from(base.clone()).unwrap();
+        let repo = Repo::open(&root).unwrap();
+        (base, repo)
+    }
+
+    fn read(base: &std::path::Path, rel: &str) -> String {
+        std::fs::read_to_string(base.join(rel)).unwrap()
+    }
+
+    #[test]
+    fn close_refuses_to_replace_a_closed_copy() {
+        let (base, repo) = tracker("close");
+        std::fs::create_dir_all(base.join(".tisket/default/.closed")).unwrap();
+        std::fs::write(base.join(".tisket/default/aaaa-same.md"), OPEN).unwrap();
+        std::fs::write(base.join(".tisket/default/.closed/aaaa-same.md"), CLOSED).unwrap();
+        assert!(matches!(
+            repo.close_issue("aaaa-same", None),
+            Err(Error::ClosedCopyExists(_))
+        ));
+        assert_eq!(read(&base, ".tisket/default/aaaa-same.md"), OPEN);
+        assert_eq!(read(&base, ".tisket/default/.closed/aaaa-same.md"), CLOSED);
+    }
+
+    #[test]
+    fn move_refuses_to_replace_an_issue_of_the_same_name() {
+        let (base, repo) = tracker("move");
+        std::fs::write(base.join(".tisket/default/aaaa-same.md"), OPEN).unwrap();
+        std::fs::write(base.join(".tisket/other/aaaa-same.md"), CLOSED).unwrap();
+        let moved = repo.move_issue("aaaa-same", "other");
+        assert!(
+            matches!(moved, Err(Error::IssueExistsInProject(_, _))),
+            "{moved:?}"
+        );
+        assert_eq!(read(&base, ".tisket/default/aaaa-same.md"), OPEN);
+        assert_eq!(read(&base, ".tisket/other/aaaa-same.md"), CLOSED);
+    }
+
+    /// A closed issue moves into the target's `.closed`, so a closed
+    /// copy of the same id there would be replaced.
+    #[test]
+    fn move_refuses_to_replace_a_closed_copy_in_the_target() {
+        let (base, repo) = tracker("moveclosed");
+        std::fs::create_dir_all(base.join(".tisket/default/.closed")).unwrap();
+        std::fs::create_dir_all(base.join(".tisket/other/.closed")).unwrap();
+        std::fs::write(base.join(".tisket/default/.closed/aaaa-same.md"), CLOSED).unwrap();
+        let theirs = CLOSED.replace("closed", "theirs");
+        std::fs::write(base.join(".tisket/other/.closed/aaaa-same.md"), &theirs).unwrap();
+        let moved = repo.move_issue("aaaa-same", "other");
+        assert!(
+            matches!(moved, Err(Error::IssueExistsInProject(_, _))),
+            "{moved:?}"
+        );
+        assert_eq!(read(&base, ".tisket/default/.closed/aaaa-same.md"), CLOSED);
+        assert_eq!(read(&base, ".tisket/other/.closed/aaaa-same.md"), theirs);
     }
 }
