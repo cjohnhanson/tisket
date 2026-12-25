@@ -166,6 +166,7 @@ proxy that authenticates in front of it.
 ## Documentation
 
 - [What is Tisket?](docs/what-is-tisket.md) — design, file format, status lifecycle
+- [Quickstart](docs/quickstart.md) — installation, tracker initialization, first closed issue
 - [Getting Started](docs/getting-started.md) — first issue walkthrough
 - [Workflow](docs/workflow.md) — daily issue management past the basics
 - [How to organize dependencies and epics](docs/how-to-organize-dependencies-and-epics.md)
